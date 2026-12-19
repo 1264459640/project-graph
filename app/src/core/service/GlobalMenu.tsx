@@ -90,7 +90,22 @@ export async function onStartCollaboration() {
       toast.message(`已在协作中，邀请码：${project.collaboration.currentInviteCode}`);
       return;
     }
-    const { roomCode, inviteCode } = await project.collaboration.createRoom();
+    const progressToastId = "collab-create-room-global";
+    toast.loading("正在上传画布并创建房间...", { id: progressToastId });
+    let created: { roomCode: string; inviteCode: string };
+    try {
+      created = await project.collaboration.createRoom({}, (progress) => {
+        if (progress.status === "running") {
+          toast.loading(`${progress.message}（${progress.progress}%）`, { id: progressToastId });
+        } else {
+          toast.dismiss(progressToastId);
+        }
+      });
+    } catch (error) {
+      toast.dismiss(progressToastId);
+      throw error;
+    }
+    const { roomCode, inviteCode } = created;
     CollaborationWindow.open();
     await Dialog.buttons(
       "协作房间已创建",

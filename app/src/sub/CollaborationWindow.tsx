@@ -9,6 +9,7 @@ import {
   prepareCollabServerBase,
   type CollaborationStatus,
   type CollabStateSnapshot,
+  type CreateRoomProgress,
 } from "@/core/service/collaboration/CollaborationService";
 import type {
   ChatMessage,
@@ -24,6 +25,7 @@ import { createSubWindow } from "@/core/subWindowOpen";
 import { ComponentTab } from "@/core/Tab";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { activeResourceTabAtom, store, tabsAtom } from "@/state";
+import { cn } from "@/utils/cn";
 import { Vector } from "@graphif/data-structures";
 import { Rectangle } from "@graphif/shapes";
 import { useAtomValue } from "jotai";
@@ -356,20 +358,36 @@ function CreatePanel({ project }: { project: Project }) {
   const [defaultRole, setDefaultRole] = useState<JoinRole>("viewer");
   const [editPolicy, setEditPolicy] = useState<EditPolicy>("request");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<CreateRoomProgress | null>(null);
+  const createToastId = "collab-create-room-progress";
 
   const handleCreate = async () => {
     setBusy(true);
+    setProgress({ progress: 0, message: "准备创建房间", status: "running" });
+    toast.loading("准备创建房间...", { id: createToastId });
     try {
-      await project.collaboration.createRoom({
-        title: title.trim() || defaultCanvasTitle(project),
-        roomCode: roomCode.trim() || undefined,
-        listed,
-        inviteRequired,
-        password: password ? password : null,
-        defaultRole,
-        editPolicy,
-      });
+      await project.collaboration.createRoom(
+        {
+          title: title.trim() || defaultCanvasTitle(project),
+          roomCode: roomCode.trim() || undefined,
+          listed,
+          inviteRequired,
+          password: password ? password : null,
+          defaultRole,
+          editPolicy,
+        },
+        (next) => {
+          setProgress(next);
+          if (next.status === "running") {
+            toast.loading(`${next.message}（${next.progress}%）`, { id: createToastId });
+          } else {
+            toast.dismiss(createToastId);
+          }
+        },
+      );
+      toast.dismiss(createToastId);
     } catch (e) {
+      toast.dismiss(createToastId);
       toast.error(errMsg(e));
     } finally {
       setBusy(false);
@@ -432,6 +450,28 @@ function CreatePanel({ project }: { project: Project }) {
         <Plus />
         上传当前画布并创建房间
       </Button>
+      {progress && (
+        <div className="space-y-1 rounded-md border p-2 text-xs" role="status" aria-live="polite">
+          <div className="flex items-center justify-between gap-2">
+            <span className={cn("truncate", progress.status === "error" && "text-destructive")}>
+              {progress.message}
+            </span>
+            <span className="text-muted-foreground shrink-0 tabular-nums">{progress.progress}%</span>
+          </div>
+          <div className="bg-muted h-1.5 overflow-hidden rounded-full">
+            <div
+              className={cn(
+                "h-full rounded-full transition-all duration-300",
+                progress.status === "error" ? "bg-destructive" : "bg-primary",
+              )}
+              style={{ width: `${progress.progress}%` }}
+            />
+          </div>
+          {progress.status === "error" && (
+            <div className="text-destructive">创建失败，请检查网络或服务器日志后重试。</div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

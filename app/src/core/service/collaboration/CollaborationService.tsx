@@ -8,6 +8,7 @@ import {
   createCollabEditRequest,
   createCollabRoom,
   downloadCollabAttachment,
+  getCollabUploadProgress,
   joinCollabRoom,
   listCollabAttachments,
   resolveCollabEditRequest,
@@ -20,6 +21,7 @@ import type {
   CollabMember,
   CollabPresence,
   CollabRole,
+  CreateRoomResponse,
   EditRequest,
   JoinRoomParams,
   RoomSettingsInput,
@@ -38,6 +40,14 @@ import {
 } from "./stageMap";
 
 export type CollaborationStatus = "idle" | "connecting" | "synced" | "disconnected" | "error";
+
+export type CreateRoomProgress = {
+  progress: number;
+  message: string;
+  status: "running" | "success" | "error";
+};
+
+export type CreateRoomProgressHandler = (progress: CreateRoomProgress) => void;
 
 export type CollabStateSnapshot = {
   status: CollaborationStatus;
@@ -302,21 +312,33 @@ export class CollaborationService implements Service {
     return attachmentIds;
   }
 
-  private async syncAttachments() {
+  private async syncAttachments(
+    onProgress?: (doneBytes: number, totalBytes: number, doneCount: number, totalCount: number) => void,
+  ) {
     if (!this.roomId || !this.sessionToken) return;
     const pending = [...this.project.attachments.entries()].filter(
       ([id, blob]) => this.syncedAttachments.get(id) !== blob,
     );
+    if (pending.length === 0) return;
+    const totalBytes = pending.reduce((sum, [, blob]) => sum + Math.max(blob.size, 1), 0);
+    let doneBytes = 0;
+    let doneCount = 0;
+    onProgress?.(0, totalBytes, 0, pending.length);
     await Promise.all(
       pending.map(async ([attachmentId, blob]) => {
         await uploadCollabAttachment(this.sessionToken!, this.roomId!, attachmentId, blob);
         this.syncedAttachments.set(attachmentId, blob);
+        doneBytes += Math.max(blob.size, 1);
+        doneCount += 1;
+        onProgress?.(doneBytes, totalBytes, doneCount, pending.length);
       }),
     );
   }
 
-  private queueAttachmentSync(): Promise<void> {
-    const next = this.attachmentSync.then(() => this.syncAttachments());
+  private queueAttachmentSync(
+    onProgress?: (doneBytes: number, totalBytes: number, doneCount: number, totalCount: number) => void,
+  ): Promise<void> {
+    const next = this.attachmentSync.then(() => this.syncAttachments(onProgress));
     this.attachmentSync = next.catch(() => undefined);
     return next;
   }
@@ -360,60 +382,120 @@ export class CollaborationService implements Service {
     return "未命名画布";
   }
 
-  async createRoom(options: RoomSettingsInput = {}): Promise<{ roomId: string; inviteCode: string; roomCode: string }> {
-    const session = await UserState.getSession();
-    if (!session?.token) throw new Error("请先登录 Graphif 账号");
-    await prepareCollabServerBase();
-
-    const stage = this.snapshotMap();
-    const created = await createCollabRoom(session.token, {
-      stage,
-      tags: this.project.tags,
-      references: this.project.references,
-      title: options.title?.trim() || this.defaultRoomTitle(),
-      description: options.description,
-      roomCode: options.roomCode || undefined,
-      listed: options.listed,
-      inviteRequired: options.inviteRequired,
-      password: options.password,
-      defaultRole: options.defaultRole,
-      editPolicy: options.editPolicy,
-    });
-
-    this.resetRoomRuntimeState();
-    this.roomId = created.roomId;
-    this.inviteCode = created.inviteCode;
-    this.version = created.version;
-    this.ackMap = cloneStageMap(created.stage);
-    this.members = created.members;
-    this.role = created.members.find((m) => m.userId === session.user.id)?.role ?? "owner";
-    this.userId = session.user.id;
-    this.sessionToken = session.token;
-    this.room = {
-      roomId: created.roomId,
-      roomCode: created.roomCode,
-      title: created.title,
-      description: created.description,
-      ownerId: created.ownerId,
-      listed: created.listed,
-      inviteRequired: created.inviteRequired,
-      requiresPassword: created.requiresPassword,
-      defaultRole: created.defaultRole,
-      editPolicy: created.editPolicy,
-      version: created.version,
-      memberCount: created.members.length,
-      createdAt: created.createdAt,
-      updatedAt: created.updatedAt,
+  async createRoom(
+    options: RoomSettingsInput = {},
+    onProgress?: CreateRoomProgressHandler,
+  ): Promise<{ roomId: string; inviteCode: string; roomCode: string }> {
+    let lastProgress = 0;
+    const report = (progress: number, message: string, status: CreateRoomProgress["status"] = "running") => {
+      const clamped = Math.max(0, Math.min(100, Math.round(progress)));
+      lastProgress = Math.max(lastProgress, clamped);
+      onProgress?.({ progress: lastProgress, message, status });
     };
-    this.editRequests = created.editRequests ?? [];
-    this.chats = [];
-    this.emitState();
-    this.emitChats();
+    try {
+      report(2, "正在准备画布数据");
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const session = await UserState.getSession();
+      if (!session?.token) throw new Error("请先登录 Graphif 账号");
+      await prepareCollabServerBase();
 
-    await this.queueAttachmentSync();
-    await this.connectWs(session.token, created.roomId);
-    toast.success(`协作房间已创建，房间号：${created.roomCode}`);
-    return { roomId: created.roomId, inviteCode: created.inviteCode, roomCode: created.roomCode };
+      report(8, "正在整理画布内容");
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const stage = this.snapshotMap();
+      report(12, "正在上传画布到服务器");
+
+      const progressId = crypto.randomUUID();
+      let polling = true;
+      let pollInFlight = false;
+      let pollingFailed = false;
+      const pollProgress = async () => {
+        if (!polling || pollInFlight) return;
+        pollInFlight = true;
+        try {
+          const snapshot = await getCollabUploadProgress(session.token, progressId);
+          if (!polling || !snapshot) return;
+          const mapped = 12 + Math.round((snapshot.progress / 100) * 54);
+          report(mapped, snapshot.message);
+        } catch (error) {
+          if (!polling || pollingFailed) return;
+          pollingFailed = true;
+          report(
+            12,
+            `无法获取服务器上传进度（${error instanceof Error ? error.message : String(error)}），继续等待结果`,
+          );
+        } finally {
+          pollInFlight = false;
+        }
+      };
+      const pollTimer = setInterval(() => void pollProgress(), 300);
+      let created: CreateRoomResponse;
+      try {
+        created = await createCollabRoom(
+          session.token,
+          {
+            stage,
+            tags: this.project.tags,
+            references: this.project.references,
+            title: options.title?.trim() || this.defaultRoomTitle(),
+            description: options.description,
+            roomCode: options.roomCode || undefined,
+            listed: options.listed,
+            inviteRequired: options.inviteRequired,
+            password: options.password,
+            defaultRole: options.defaultRole,
+            editPolicy: options.editPolicy,
+          },
+          { progressId },
+        );
+      } finally {
+        polling = false;
+        clearInterval(pollTimer);
+      }
+
+      report(70, "画布已上传到服务器");
+      this.resetRoomRuntimeState();
+      this.roomId = created.roomId;
+      this.inviteCode = created.inviteCode;
+      this.version = created.version;
+      this.ackMap = cloneStageMap(created.stage);
+      this.members = created.members;
+      this.role = created.members.find((m) => m.userId === session.user.id)?.role ?? "owner";
+      this.userId = session.user.id;
+      this.sessionToken = session.token;
+      this.room = {
+        roomId: created.roomId,
+        roomCode: created.roomCode,
+        title: created.title,
+        description: created.description,
+        ownerId: created.ownerId,
+        listed: created.listed,
+        inviteRequired: created.inviteRequired,
+        requiresPassword: created.requiresPassword,
+        defaultRole: created.defaultRole,
+        editPolicy: created.editPolicy,
+        version: created.version,
+        memberCount: created.members.length,
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+      };
+      this.editRequests = created.editRequests ?? [];
+      this.chats = [];
+      this.emitState();
+      this.emitChats();
+
+      await this.queueAttachmentSync((doneBytes, totalBytes, doneCount, totalCount) => {
+        const ratio = totalBytes > 0 ? doneBytes / totalBytes : 0;
+        report(72 + Math.round(ratio * 20), `正在上传附件（${doneCount}/${totalCount}）`);
+      });
+      report(94, "正在连接协作服务器");
+      await this.connectWs(session.token, created.roomId);
+      report(100, "房间创建成功", "success");
+      toast.success(`协作房间已创建，房间号：${created.roomCode}`);
+      return { roomId: created.roomId, inviteCode: created.inviteCode, roomCode: created.roomCode };
+    } catch (error) {
+      report(lastProgress || 1, `创建房间失败：${error instanceof Error ? error.message : String(error)}`, "error");
+      throw error;
+    }
   }
 
   async joinRoom(params: JoinRoomParams | string): Promise<void> {

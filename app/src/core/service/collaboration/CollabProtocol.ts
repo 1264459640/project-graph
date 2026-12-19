@@ -176,3 +176,10 @@ export type JoinRoomParams = {
   inviteCode?: string;
   password?: string;
 };
+
+export type UploadProgressSnapshot = {
+  progress: number;
+  message: string;
+  status: "running" | "success" | "error";
+  updatedAt: number;
+};
