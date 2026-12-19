@@ -40,6 +40,15 @@ export class ControllerContextMenuClass extends ControllerClass {
     }
 
     if (distance < 5) {
+      const clickedObject = this.project.controllerUtils.getClickedStageObject(worldLocation);
+      if (clickedObject && clickedObject !== clickedConnectableEntity && clickedObject.isSelected === false) {
+        const background = this.project.stageManager.findBackgroundImageByLocation(worldLocation);
+        if (background === clickedObject) {
+          for (const object of this.project.stage) object.isSelected = false;
+          background.isSelected = true;
+          this.project.loop();
+        }
+      }
       this.project.emit("contextmenu", this.project.canvas.viewToClient(mouseUpLocation));
     }
   };

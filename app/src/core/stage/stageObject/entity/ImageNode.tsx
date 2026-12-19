@@ -3,6 +3,10 @@ import { ConnectableEntity } from "@/core/stage/stageObject/abstract/Connectable
 import { ResizeAble } from "@/core/stage/stageObject/abstract/StageObjectInterface";
 import { CollisionBox } from "@/core/stage/stageObject/collisionBox/collisionBox";
 import { Settings } from "@/core/service/Settings";
+import {
+  acquireAttachmentBitmap,
+  type AttachmentBitmapLease,
+} from "@/core/service/dataManageService/attachmentBitmapCache";
 import { applyBlackAndWhite } from "@/core/service/dataManageService/imageUtils";
 import { toast } from "sonner";
 import { Vector } from "@graphif/data-structures";
@@ -68,6 +72,7 @@ export class ImageNode extends ConnectableEntity implements ResizeAble {
   }
 
   bitmap: ImageBitmap | undefined;
+  private bitmapLease: AttachmentBitmapLease | undefined;
   private disposed = false;
   private readonly pendingBitmapTasks = new Set<Promise<void>>();
   state: "loading" | "success" | "notFound" = "loading";
@@ -98,8 +103,29 @@ export class ImageNode extends ConnectableEntity implements ResizeAble {
       this.state = "notFound";
       return;
     }
+    this.ensureLoaded();
+  }
+
+  ensureLoaded(): void {
+    if (this.disposed || this.bitmapLease) return;
+    const blob = this.project.attachments.get(this.attachmentId);
+    if (!blob) {
+      this.state = "notFound";
+      return;
+    }
     if (typeof createImageBitmap === "undefined") return;
-    this.loadBitmap(createImageBitmap(blob), () => {
+    const lease = acquireAttachmentBitmap(this.attachmentId, blob);
+    this.bitmapLease = lease;
+    if (lease.bitmap) {
+      this.bitmap = lease.bitmap;
+      this.state = "success";
+      this.scaleUpdate(0);
+      this.onReady?.();
+      return;
+    }
+    this.state = "loading";
+    this.loadBitmap(lease.promise, () => {
+      this.bitmap = lease.bitmap;
       this.state = "success";
       // 设置碰撞箱
       this.scaleUpdate(0);
@@ -110,10 +136,8 @@ export class ImageNode extends ConnectableEntity implements ResizeAble {
   private loadBitmap(bitmapPromise: Promise<ImageBitmap>, onLoaded: () => void): void {
     const task = bitmapPromise.then((bitmap) => {
       if (this.disposed) {
-        bitmap.close();
         return;
       }
-      this.bitmap?.close();
       this.bitmap = bitmap;
       onLoaded();
     });
@@ -126,8 +150,9 @@ export class ImageNode extends ConnectableEntity implements ResizeAble {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.bitmapLease?.release();
+    this.bitmapLease = undefined;
     const results = await Promise.allSettled(this.pendingBitmapTasks);
-    this.bitmap?.close();
     this.bitmap = undefined;
     const errors = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")

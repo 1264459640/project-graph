@@ -319,6 +319,9 @@ export class ControllerUtils {
         }
       }
     }
+    if (clickedStageObject === null) {
+      clickedStageObject = this.project.stageManager.findBackgroundImageByLocation(clickedLocation);
+    }
     return clickedStageObject;
   }
 

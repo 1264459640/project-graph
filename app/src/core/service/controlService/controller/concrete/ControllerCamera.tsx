@@ -563,12 +563,19 @@ export class ControllerCameraClass extends ControllerClass {
       this.wheelGesture = "touchpad";
     }
     if (this.wheelGesture === null || now - this.lastWheelEventTime > 250) {
-      // WheelEvent 不提供设备类型；按一次手势的首个事件判定并锁定，
-      // 避免高精度滚轮的末尾小 delta 把缩放突然切成画布拖动。
+      // WheelEvent 不提供设备类型；优先把纵向整数像素滚动视为鼠标滚轮，
+      // 避免高精度/静音鼠标的小 delta 滚轮被误判为触控板导致只平移不缩放。
       const discrete = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL;
       const diagonal = event.deltaX !== 0 && event.deltaY !== 0;
-      const wheelStep = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) >= 60;
-      this.wheelGesture = discrete || (wheelStep && !diagonal) ? "mouse" : "touchpad";
+      const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY));
+      const fractional = !Number.isInteger(event.deltaX) || !Number.isInteger(event.deltaY);
+      if (discrete || (!diagonal && !fractional && magnitude >= 20)) {
+        this.wheelGesture = "mouse";
+      } else if (diagonal || fractional || magnitude < 20) {
+        this.wheelGesture = "touchpad";
+      } else {
+        this.wheelGesture = "mouse";
+      }
     }
     this.lastWheelEventTime = now;
     return this.wheelGesture === "mouse";
