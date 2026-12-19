@@ -520,6 +520,17 @@ export class StageManager {
     return null;
   }
 
+  findBackgroundImageByLocation(location: Vector): ImageNode | null {
+    const images = this.getImageNodes();
+    for (let i = images.length - 1; i >= 0; i--) {
+      const node = images[i];
+      if (node.isBackground && node.collisionBox.isContainsPoint(location)) {
+        return node;
+      }
+    }
+    return null;
+  }
+
   findConnectableEntityByLocation(location: Vector): ConnectableEntity | null {
     return this.findEntityInHierarchyByLocation(
       this.topLevelEntities,
@@ -645,6 +656,9 @@ export class StageManager {
       (so) => so.isSelected && so instanceof Entity && !(so instanceof ImageNode && (so as ImageNode).isBackground),
     ) as Entity[];
   }
+  getSelectedImageNodes(): ImageNode[] {
+    return this.getImageNodes().filter((node) => node.isSelected);
+  }
   getSelectedAssociations(): Association[] {
     return this.project.stage.filter((so) => so.isSelected && so instanceof Association) as Association[];
   }
@@ -653,6 +667,9 @@ export class StageManager {
     result.push(...this.getSelectedEntities());
     result.push(...this.getSelectedAssociations());
     return result;
+  }
+  getSelectedStageObjectsRaw(): StageObject[] {
+    return this.project.stage.filter((so) => so.isSelected);
   }
 
   /**

@@ -116,16 +116,27 @@ export class Renderer {
     const viewports = this.project.collaboration.getRemoteViewports();
     if (viewports.length === 0) return;
     const ctx = this.project.canvas.ctx;
+    const margin = 80;
     for (const viewport of viewports) {
-      const scale = viewport.scale > 0 ? viewport.scale : 1;
-      const halfW = this.w / 2 / scale;
-      const halfH = this.h / 2 / scale;
+      const scale = Math.max(viewport.scale > 0 ? viewport.scale : 1, 0.0001);
+      const halfW = Math.min(this.w / 2 / scale, 10_000_000);
+      const halfH = Math.min(this.h / 2 / scale, 10_000_000);
       const topLeft = this.transformWorld2View(new Vector(viewport.x - halfW, viewport.y - halfH));
       const bottomRight = this.transformWorld2View(new Vector(viewport.x + halfW, viewport.y + halfH));
-      const x = Math.min(topLeft.x, bottomRight.x);
-      const y = Math.min(topLeft.y, bottomRight.y);
-      const width = Math.abs(bottomRight.x - topLeft.x);
-      const height = Math.abs(bottomRight.y - topLeft.y);
+      const rawX = Math.min(topLeft.x, bottomRight.x);
+      const rawY = Math.min(topLeft.y, bottomRight.y);
+      const rawWidth = Math.abs(bottomRight.x - topLeft.x);
+      const rawHeight = Math.abs(bottomRight.y - topLeft.y);
+      if (![rawX, rawY, rawWidth, rawHeight].every(Number.isFinite)) continue;
+      if (rawX > this.w + margin || rawY > this.h + margin || rawX + rawWidth < -margin || rawY + rawHeight < -margin) {
+        continue;
+      }
+      const x = Math.max(-margin, rawX);
+      const y = Math.max(-margin, rawY);
+      const right = Math.min(this.w + margin, rawX + rawWidth);
+      const bottom = Math.min(this.h + margin, rawY + rawHeight);
+      const width = Math.max(0, right - x);
+      const height = Math.max(0, bottom - y);
       const label = `${viewport.name} 的视角`;
       ctx.save();
       ctx.strokeStyle = viewport.color;
@@ -133,26 +144,33 @@ export class Renderer {
       ctx.setLineDash([8, 6]);
       ctx.strokeRect(x, y, width, height);
       ctx.setLineDash([]);
-      ctx.font = "12px sans-serif";
-      ctx.textBaseline = "middle";
-      const textWidth = ctx.measureText(label).width + 12;
-      ctx.fillStyle = viewport.color;
-      ctx.fillRect(x, y - 22, textWidth, 20);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(label, x + 6, y - 12);
+      if (x >= -40 && y >= 22 && x <= this.w && y <= this.h) {
+        ctx.font = "12px sans-serif";
+        ctx.textBaseline = "middle";
+        const textWidth = ctx.measureText(label).width + 12;
+        ctx.fillStyle = viewport.color;
+        ctx.fillRect(x, y - 22, textWidth, 20);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, x + 6, y - 12);
+      }
       ctx.restore();
     }
   }
 
   private renderRemoteCursors() {
+    if (!this.project.collaboration.isActive) return;
+    const cursors = this.project.collaboration.getRemoteCursors();
+    const cursorChats = this.project.collaboration.getRemoteCursorChats();
+    if (cursors.length === 0 && cursorChats.length === 0) return;
     const presences = new Map(
       this.project.collaboration.currentPresences.map((presence) => [presence.sessionId, presence]),
     );
     const ctx = this.project.canvas.ctx;
-    for (const cursor of this.project.collaboration.getRemoteCursors()) {
+    for (const cursor of cursors) {
       const presence = presences.get(cursor.sessionId);
       if (!presence) continue;
       const location = this.transformWorld2View(new Vector(cursor.x, cursor.y));
+      if (location.x < -80 || location.y < -80 || location.x > this.w + 80 || location.y > this.h + 80) continue;
       const label = presence.name || presence.email;
       ctx.save();
       ctx.translate(location.x, location.y);
@@ -178,10 +196,11 @@ export class Renderer {
       ctx.fillText(label, 19, 28);
       ctx.restore();
     }
-    for (const chat of this.project.collaboration.getRemoteCursorChats()) {
+    for (const chat of cursorChats) {
       const presence = presences.get(chat.sessionId);
       if (!presence) continue;
       const location = this.transformWorld2View(new Vector(chat.x, chat.y));
+      if (location.x < -260 || location.y < -80 || location.x > this.w + 80 || location.y > this.h + 80) continue;
       ctx.save();
       ctx.font = "12px sans-serif";
       ctx.textBaseline = "middle";
@@ -217,10 +236,17 @@ export class Renderer {
     const bottomRight = this.transformWorld2View(
       new Vector(rect.location.x + rect.size.x, rect.location.y + rect.size.y),
     );
-    const x = Math.min(topLeft.x, bottomRight.x);
-    const y = Math.min(topLeft.y, bottomRight.y);
-    const width = Math.abs(bottomRight.x - topLeft.x);
-    const height = Math.abs(bottomRight.y - topLeft.y);
+    const rawX = Math.min(topLeft.x, bottomRight.x);
+    const rawY = Math.min(topLeft.y, bottomRight.y);
+    const rawWidth = Math.abs(bottomRight.x - topLeft.x);
+    const rawHeight = Math.abs(bottomRight.y - topLeft.y);
+    if (![rawX, rawY, rawWidth, rawHeight].every(Number.isFinite)) return;
+    if (rawX > this.w || rawY > this.h || rawX + rawWidth < 0 || rawY + rawHeight < 0) return;
+    const x = Math.max(0, rawX);
+    const y = Math.max(0, rawY);
+    const width = Math.max(0, Math.min(this.w, rawX + rawWidth) - x);
+    const height = Math.max(0, Math.min(this.h, rawY + rawHeight) - y);
+    if (width <= 0 || height <= 0) return;
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
@@ -237,20 +263,41 @@ export class Renderer {
 
   private renderCollabOverlays() {
     if (!this.project.collaboration.isActive) return;
-    const stageObjects = this.project.stageManager.getStageObjects();
-    const byUuid = new Map(stageObjects.map((object) => [String(object.uuid), object]));
+    const locks = this.project.collaboration
+      .getLocks()
+      .filter((lock) => lock.sessionId !== this.project.collaboration.currentSessionId);
+    const conflicts = this.project.collaboration.getConflicts();
+    const conflictEntityIds = new Set(
+      conflicts.map((conflict) => conflict.entityId).filter((id): id is string => Boolean(id)),
+    );
+    if (locks.length === 0 && conflictEntityIds.size === 0) {
+      this.project.collaboration.setConflictBadgeRects([]);
+      return;
+    }
+    const neededUuids = new Set<string>();
+    for (const lock of locks) neededUuids.add(lock.objectId);
+    for (const id of conflictEntityIds) neededUuids.add(id);
+    const byUuid = new Map(
+      this.project.stageManager
+        .getStageObjects()
+        .filter((object) => neededUuids.has(String(object.uuid)))
+        .map((object) => [String(object.uuid), object]),
+    );
     const ctx = this.project.canvas.ctx;
     const badgeRects: { key: string; x: number; y: number; width: number; height: number }[] = [];
     const viewMode = this.project.collaboration.getConflictViewMode();
+    let lockLabelsDrawn = 0;
 
-    for (const lock of this.project.collaboration.getLocks()) {
-      if (lock.sessionId === this.project.collaboration.currentSessionId) continue;
+    for (const lock of locks) {
       const object = byUuid.get(lock.objectId);
       if (!object) continue;
       const rect = object.collisionBox.getRectangle();
       this.drawWorldRect(rect, lock.color || "#f59e0b", true, 0.08);
+      if (lockLabelsDrawn >= 24) continue;
       const label = `${lock.name || "协作者"} 正在编辑`;
       const view = this.transformWorld2View(new Vector(rect.location.x, rect.location.y));
+      if (view.x < -200 || view.y < 20 || view.x > this.w + 200 || view.y > this.h + 40) continue;
+      lockLabelsDrawn++;
       ctx.save();
       ctx.font = "12px sans-serif";
       ctx.textBaseline = "middle";
@@ -262,7 +309,6 @@ export class Renderer {
       ctx.restore();
     }
 
-    const conflicts = this.project.collaboration.getConflicts();
     const byEntity = new Map<string, typeof conflicts>();
     for (const conflict of conflicts) {
       if (!conflict.entityId) continue;

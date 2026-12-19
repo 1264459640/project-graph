@@ -21,14 +21,49 @@ vi.mock("@/core/service/Settings", () => ({
 }));
 vi.mock("@/core/service/dataManageService/imageUtils", () => ({ applyBlackAndWhite: vi.fn() }));
 
+import { clearAttachmentBitmapCache } from "@/core/service/dataManageService/attachmentBitmapCache";
 import { ImageNode } from "./ImageNode";
 
 describe("ImageNode cleanup", () => {
   beforeEach(() => {
+    clearAttachmentBitmapCache();
     vi.restoreAllMocks();
   });
 
-  it("waits for an in-flight bitmap and closes it when disposal has started", async () => {
+  it("shares cached bitmap across nodes and releases ownership on disposal", async () => {
+    let resolveBitmap: ((bitmap: ImageBitmap) => void) | undefined;
+    const bitmap = { close: vi.fn(), width: 20, height: 10 } as unknown as ImageBitmap;
+    const createBitmap = vi.fn(
+      () =>
+        new Promise<ImageBitmap>((resolve) => {
+          resolveBitmap = resolve;
+        }),
+    );
+    vi.stubGlobal("createImageBitmap", createBitmap);
+    const blob = new Blob(["image"]);
+    const project = {
+      addAttachment: vi.fn(),
+      attachments: new Map([["image", blob]]),
+    };
+    const first = new ImageNode(project as never, { attachmentId: "image" });
+    const second = new ImageNode(project as never, { attachmentId: "image" });
+    expect(createBitmap).toHaveBeenCalledOnce();
+    resolveBitmap?.(bitmap);
+    await vi.waitFor(() => expect(first.state).toBe("success"));
+    await vi.waitFor(() => expect(second.state).toBe("success"));
+    expect(first.bitmap).toBe(bitmap);
+    expect(second.bitmap).toBe(bitmap);
+    expect(bitmap.close).not.toHaveBeenCalled();
+
+    await first.dispose();
+    expect(bitmap.close).not.toHaveBeenCalled();
+    await second.dispose();
+    expect(bitmap.close).not.toHaveBeenCalled();
+    clearAttachmentBitmapCache();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it("releases an in-flight bitmap lease when disposal has started", async () => {
     let resolveBitmap: ((bitmap: ImageBitmap) => void) | undefined;
     const bitmap = { close: vi.fn(), width: 20, height: 10 } as unknown as ImageBitmap;
     const createBitmap = vi.fn(
@@ -43,15 +78,13 @@ describe("ImageNode cleanup", () => {
       attachments: new Map([["image", new Blob(["image"])]]),
     };
     const node = new ImageNode(project as never, { attachmentId: "image" });
-    const dispose = (node as unknown as { dispose?: () => Promise<void> }).dispose;
-
-    expect(dispose).toBeTypeOf("function");
-    const disposal = dispose!.call(node);
+    const disposal = node.dispose();
     resolveBitmap?.(bitmap);
     await disposal;
 
-    expect(bitmap.close).toHaveBeenCalledOnce();
     expect(node.bitmap).toBeUndefined();
+    clearAttachmentBitmapCache();
+    expect(bitmap.close).toHaveBeenCalledOnce();
   });
 
   it("reports bitmap loading failure to the DOM and preserves it for cleanup", async () => {

@@ -425,7 +425,10 @@ export class HistoryManager extends HistoryManagerAbs {
    * 记录一步骤
    */
   public recordStep(): void {
-    this.currentManager.recordStep();
+    const collaboration = (this.project as unknown as { collaboration?: { isActive?: boolean } }).collaboration;
+    if (!collaboration?.isActive) {
+      this.currentManager.recordStep();
+    }
     this.project.emit("stage-commit");
   }
 

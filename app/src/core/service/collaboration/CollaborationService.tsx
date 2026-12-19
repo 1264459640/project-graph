@@ -35,6 +35,7 @@ import type {
   RoomSummary,
   ServerCapabilities,
   ServerToClientMessage,
+  UndoState,
 } from "./CollabProtocol";
 import { CollabTransport, deriveCollabHttpBase, setActiveCollabHttpBase } from "./CollabTransport";
 import {
@@ -55,6 +56,10 @@ import {
   setConflictLocalValue,
   setPathValue,
 } from "./stageMerge";
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export type CollaborationStatus = "idle" | "connecting" | "synced" | "disconnected" | "error";
 
@@ -136,6 +141,7 @@ export class CollaborationService implements Service {
   private inviteCode: string | null = null;
   private version = 0;
   private ackMap: StageMapDoc = emptyStageMap();
+  private appliedMap: StageMapDoc = emptyStageMap();
   private applyingRemote = false;
   private role: CollabRole | null = null;
   private members: CollabMember[] = [];
@@ -151,7 +157,13 @@ export class CollaborationService implements Service {
   private lastLockedSelection: string[] = [];
   private lockRequestSeq = 0;
   private pendingLockRequests = new Map<string, string[]>();
-  private serverCapabilities: Required<ServerCapabilities> = { locks: false, reconcile: false };
+  private serverCapabilities: Required<ServerCapabilities> = {
+    locks: false,
+    reconcile: false,
+    undoStack: false,
+  };
+  private ownUndoState: UndoState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
+  private undoRequestSeq = 0;
   private readonly recentErrorToasts = new Map<string, number>();
   private pendingRemoteOps: Array<Extract<ServerToClientMessage, { type: "op" }>> = [];
   private baseTags: string[] = [];
@@ -164,17 +176,19 @@ export class CollaborationService implements Service {
   };
   private readonly handleVisibilityChange = () => {
     if (document.visibilityState === "hidden") {
-      if (this.isActive) this.persistCheckpoint();
+      if (this.isActive) this.persistCheckpoint(true);
       this.releaseSelectionLocks();
     }
   };
   private readonly handlePageHide = () => {
-    if (this.isActive) this.persistCheckpoint();
+    if (this.isActive) this.persistCheckpoint(true);
     this.releaseSelectionLocks();
   };
   private readonly handlePointerUp = () => {
-    this.syncSelectionLocks();
+    this.syncSelectionLocks(false);
   };
+  private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+  private checkpointDirty = false;
   private userId: string | null = null;
   private sessionId: string | null = null;
   private room: RoomSummary | null = null;
@@ -242,6 +256,50 @@ export class CollaborationService implements Service {
 
   get currentVersion() {
     return this.version;
+  }
+
+  get canUndo() {
+    return this.serverCapabilities.undoStack ? this.ownUndoState.canUndo : true;
+  }
+
+  get canRedo() {
+    return this.serverCapabilities.undoStack ? this.ownUndoState.canRedo : true;
+  }
+
+  getUndoState(): UndoState {
+    return { ...this.ownUndoState };
+  }
+
+  requestUndo() {
+    if (!this.isActive || !this.serverCapabilities.undoStack) {
+      this.project.historyManager.undo();
+      return;
+    }
+    if (!this.transport.connected) {
+      toast.message("协作连接已断开，暂时无法撤销");
+      return;
+    }
+    if (!this.ownUndoState.canUndo) {
+      toast.message("没有可撤销的自身操作");
+      return;
+    }
+    this.transport.send({ type: "undo", requestId: `undo-${++this.undoRequestSeq}` });
+  }
+
+  requestRedo() {
+    if (!this.isActive || !this.serverCapabilities.undoStack) {
+      this.project.historyManager.redo();
+      return;
+    }
+    if (!this.transport.connected) {
+      toast.message("协作连接已断开，暂时无法重做");
+      return;
+    }
+    if (!this.ownUndoState.canRedo) {
+      toast.message("没有可重做的自身操作");
+      return;
+    }
+    this.transport.send({ type: "redo", requestId: `redo-${++this.undoRequestSeq}` });
   }
 
   get currentUserId() {
@@ -348,8 +406,27 @@ export class CollaborationService implements Service {
     this.project.loop();
   }
 
-  private persistCheckpoint() {
+  private persistCheckpoint(immediate = false) {
     if (!this.roomId || !this.userId) return;
+    this.checkpointDirty = true;
+    if (immediate) {
+      this.flushCheckpoint();
+      return;
+    }
+    if (this.checkpointTimer) return;
+    this.checkpointTimer = setTimeout(() => {
+      this.checkpointTimer = null;
+      this.flushCheckpoint();
+    }, 1200);
+  }
+
+  private flushCheckpoint() {
+    if (this.checkpointTimer) {
+      clearTimeout(this.checkpointTimer);
+      this.checkpointTimer = null;
+    }
+    if (!this.checkpointDirty || !this.roomId || !this.userId) return;
+    this.checkpointDirty = false;
     const serverBase = resolveCollabHttpBase();
     void CollabCheckpointStore.save(this.userId, serverBase, this.roomId, {
       baseVersion: this.version,
@@ -469,7 +546,8 @@ export class CollaborationService implements Service {
     this.locks = [];
     this.lastLockedSelection = [];
     this.pendingLockRequests.clear();
-    this.serverCapabilities = { locks: false, reconcile: false };
+    this.serverCapabilities = { locks: false, reconcile: false, undoStack: false };
+    this.ownUndoState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
     this.recentErrorToasts.clear();
     this.pendingRemoteOps = [];
     this.stopLockRenewal();
@@ -556,26 +634,208 @@ export class CollaborationService implements Service {
           const blob = await downloadCollabAttachment(this.sessionToken!, this.roomId!, attachmentId);
           this.project.attachments.set(attachmentId, blob);
           this.syncedAttachments.set(attachmentId, blob);
+          for (const object of this.project.stage) {
+            const candidate = object as unknown as { attachmentId?: unknown; ensureLoaded?: () => void };
+            if (candidate.attachmentId === attachmentId && typeof candidate.ensureLoaded === "function") {
+              candidate.ensureLoaded();
+            }
+          }
         }),
     );
     this.project.loop();
   }
 
+  private materializeSerialized(value: unknown, instances: Map<string, Project["stage"][number]>): unknown {
+    if (Array.isArray(value)) return value.map((item) => this.materializeSerialized(item, instances));
+    if (!isPlainObject(value)) return value;
+    if ("$u" in value && typeof value.$u === "string" && Object.keys(value).length === 1) {
+      const target = instances.get(value.$u);
+      if (!target) throw new Error(`Unknown uuid reference: ${value.$u}`);
+      return target;
+    }
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      result[key] =
+        key === "customData" && value._ === "ExtensionEntity"
+          ? structuredClone(child)
+          : this.materializeSerialized(child, instances);
+    }
+    return result;
+  }
+
+  private serializedRefsReady(
+    value: unknown,
+    instances: Map<string, Project["stage"][number]>,
+    doc: StageMapDoc,
+  ): boolean {
+    if (Array.isArray(value)) return value.every((item) => this.serializedRefsReady(item, instances, doc));
+    if (!isPlainObject(value)) return true;
+    if ("$u" in value && typeof value.$u === "string" && Object.keys(value).length === 1) {
+      return instances.has(value.$u) || !(value.$u in doc.objects);
+    }
+    return Object.entries(value).every(([key, child]) => {
+      if (key === "customData" && value._ === "ExtensionEntity") return true;
+      return this.serializedRefsReady(child, instances, doc);
+    });
+  }
+
+  private applySerializedFieldsToInstance(
+    existing: Project["stage"][number],
+    prevSerialized: unknown,
+    nextSerialized: Record<string, unknown>,
+    converted: Record<string, unknown>,
+  ) {
+    const temp = deserialize([converted], this.project)[0] as Record<string, unknown>;
+    const prevObject = isPlainObject(prevSerialized) ? prevSerialized : {};
+    const keys = new Set([...Object.keys(prevObject), ...Object.keys(nextSerialized)]);
+    for (const key of keys) {
+      if (key === "_" || key === "uuid") continue;
+      if (deepEqual(prevObject[key], nextSerialized[key])) continue;
+      const value = temp[key];
+      if (value === undefined) delete (existing as unknown as Record<string, unknown>)[key];
+      else (existing as unknown as Record<string, unknown>)[key] = value;
+    }
+    const disposable = temp as { dispose?: () => Promise<void> | void };
+    if (typeof disposable.dispose === "function") {
+      void Promise.resolve(disposable.dispose()).catch((error) => {
+        console.warn("[collab] 释放临时对象失败", error);
+      });
+    }
+  }
+
+  private applyStageMapFull(
+    doc: StageMapDoc,
+    selected: Set<string>,
+    tags?: string[],
+    references?: Project["references"],
+    updateAck = true,
+  ) {
+    const oldStage = this.project.stage;
+    const array = stageMapToArray(doc);
+    this.project.stage = deserialize(structuredClone(array), this.project);
+    const nextSet = new Set(this.project.stage);
+    for (const oldObject of oldStage) {
+      if (nextSet.has(oldObject)) continue;
+      const disposable = oldObject as { dispose?: () => Promise<void> | void };
+      if (typeof disposable.dispose === "function") {
+        void Promise.resolve(disposable.dispose()).catch((error) => {
+          console.warn("[collab] 释放旧对象失败", error);
+        });
+      }
+    }
+    if (selected.size > 0) {
+      for (const object of this.project.stageManager.getStageObjects()) {
+        if (selected.has(String(object.uuid))) object.isSelected = true;
+      }
+    }
+    if (tags) this.project.tags = tags;
+    if (references) this.project.references = references;
+    this.project.stageManager.updateReferences();
+    this.appliedMap = cloneStageMap(doc);
+    if (updateAck) this.ackMap = cloneStageMap(doc);
+    this.project.loop();
+  }
+
   private applyStageMap(doc: StageMapDoc, tags?: string[], references?: Project["references"], updateAck = true) {
-    const selected = new Set(this.project.stageManager.getSelectedStageObjects().map((object) => String(object.uuid)));
+    const selected = new Set(
+      this.project.stageManager.getSelectedStageObjectsRaw().map((object) => String(object.uuid)),
+    );
     this.applyingRemote = true;
     try {
-      const array = stageMapToArray(doc);
-      this.project.stage = deserialize(structuredClone(array), this.project);
+      const prevApplied = this.appliedMap;
+      const currentObjects = new Map(this.project.stage.map((object) => [String(object.uuid), object]));
+      const added = new Set<string>();
+      const changed = new Set<string>();
+      const removed = new Set<string>();
+      for (const uuid of doc.order) {
+        const prev = prevApplied.objects[uuid];
+        const next = doc.objects[uuid];
+        if (next === undefined) continue;
+        if (prev === undefined) {
+          if (!currentObjects.has(uuid)) added.add(uuid);
+          continue;
+        }
+        if (!deepEqual(prev, next) && currentObjects.has(uuid)) changed.add(uuid);
+      }
+      for (const uuid of currentObjects.keys()) {
+        if (!(uuid in doc.objects)) removed.add(uuid);
+      }
+      const orderChanged = !deepEqual(prevApplied.order, doc.order);
+      const stageChanged = added.size > 0 || changed.size > 0 || removed.size > 0 || orderChanged;
+
+      if (!stageChanged) {
+        if (tags) this.project.tags = tags;
+        if (references) this.project.references = references;
+        this.appliedMap = cloneStageMap(doc);
+        if (updateAck) this.ackMap = cloneStageMap(doc);
+        return;
+      }
+
+      if (prevApplied.order.length === 0 && currentObjects.size === 0) {
+        this.applyStageMapFull(doc, selected, tags, references, updateAck);
+        return;
+      }
+
+      let nextStage: Project["stage"];
+      try {
+        const instances = new Map(currentObjects);
+        const pendingAdded = new Set(added);
+        while (pendingAdded.size > 0) {
+          let progressed = false;
+          for (const uuid of [...pendingAdded]) {
+            const serialized = doc.objects[uuid];
+            if (!this.serializedRefsReady(serialized, instances, doc)) continue;
+            const converted = this.materializeSerialized(serialized, instances) as Record<string, unknown>;
+            const created = deserialize([converted], this.project)[0] as Project["stage"][number];
+            instances.set(uuid, created);
+            pendingAdded.delete(uuid);
+            progressed = true;
+          }
+          if (!progressed) throw new Error("新增对象的引用无法解析");
+        }
+
+        for (const uuid of changed) {
+          const existing = instances.get(uuid);
+          const nextSerialized = doc.objects[uuid];
+          if (!existing || !isPlainObject(nextSerialized)) continue;
+          const prevSerialized = prevApplied.objects[uuid];
+          const prevType = isPlainObject(prevSerialized) ? prevSerialized._ : undefined;
+          if (prevType !== nextSerialized._) throw new Error("对象类型发生变化");
+          if (!this.serializedRefsReady(nextSerialized, instances, doc)) throw new Error("对象引用无法解析");
+          const converted = this.materializeSerialized(nextSerialized, instances) as Record<string, unknown>;
+          this.applySerializedFieldsToInstance(existing, prevSerialized, nextSerialized, converted);
+        }
+
+        for (const uuid of removed) {
+          const oldObject = currentObjects.get(uuid);
+          if (!oldObject) continue;
+          const disposable = oldObject as { dispose?: () => Promise<void> | void };
+          if (typeof disposable.dispose === "function") {
+            void Promise.resolve(disposable.dispose()).catch((error) => {
+              console.warn("[collab] 释放移除对象失败", error);
+            });
+          }
+        }
+
+        nextStage = doc.order
+          .map((uuid) => instances.get(uuid))
+          .filter((object): object is Project["stage"][number] => Boolean(object));
+      } catch (error) {
+        console.warn("[collab] 增量应用失败，回退整舞台重建", error);
+        this.applyStageMapFull(doc, selected, tags, references, updateAck);
+        return;
+      }
+
+      this.project.stage = nextStage;
       if (selected.size > 0) {
-        for (const object of this.project.stageManager.getStageObjects()) {
+        for (const object of nextStage) {
           if (selected.has(String(object.uuid))) object.isSelected = true;
         }
       }
       if (tags) this.project.tags = tags;
       if (references) this.project.references = references;
       this.project.stageManager.updateReferences();
-      this.project.historyManager.clearHistory();
+      this.appliedMap = cloneStageMap(doc);
       if (updateAck) this.ackMap = cloneStageMap(doc);
       this.project.loop();
     } finally {
@@ -716,6 +976,7 @@ export class CollaborationService implements Service {
       this.inviteCode = created.inviteCode;
       this.version = created.version;
       this.ackMap = cloneStageMap(created.stage);
+      this.appliedMap = cloneStageMap(created.stage);
       this.baseTags = [...this.project.tags];
       this.baseReferences = structuredClone(this.project.references);
       this.members = created.members;
@@ -831,7 +1092,10 @@ export class CollaborationService implements Service {
             this.serverCapabilities = {
               locks: msg.capabilities?.locks === true,
               reconcile: msg.capabilities?.reconcile === true,
+              undoStack: msg.capabilities?.undoStack === true,
             };
+            if (msg.ownUndoState) this.ownUndoState = msg.ownUndoState;
+            this.emitState();
             if (!this.reconciling) {
               if (this.version > 0 && this.version !== msg.version) {
                 this.handleServerMerge(msg.stage, msg.version);
@@ -927,6 +1191,28 @@ export class CollaborationService implements Service {
         this.locks = msg.locks ?? [];
         this.emitLocks();
         break;
+      case "undo_state":
+        if (msg.userId === this.userId) {
+          this.ownUndoState = msg.state;
+          this.emitState();
+        }
+        break;
+      case "undo_result": {
+        const label = msg.action === "undo" ? "撤销" : "重做";
+        if (!msg.ok) {
+          const skipped = msg.skipped?.length ? `（${msg.skipped.length} 项因他人修改未处理）` : "";
+          toast.error(`${label}失败：${msg.reason ?? "操作被拒绝"}${skipped}`);
+          break;
+        }
+        if (msg.skipped?.length) {
+          toast.message(`${label}完成，但有 ${msg.skipped.length} 项内容已被他人修改，已跳过`);
+        } else if (msg.cascaded?.length) {
+          toast.message(
+            `${label}完成，已同步处理 ${msg.cascaded.length} 个关联对象${msg.action === "undo" ? "（重做可恢复）" : ""}`,
+          );
+        }
+        break;
+      }
       case "presence":
         if (msg.event === "leave") {
           this.presences = this.presences.filter((p) => p.sessionId !== msg.presence.sessionId);
@@ -1186,6 +1472,7 @@ export class CollaborationService implements Service {
       try {
         this.ackMap = patchStageMap(this.ackMap, msg.delta);
         this.version = msg.version;
+        this.appliedMap = cloneStageMap(this.ackMap);
         this.setStatus("synced");
         this.persistCheckpoint();
         this.flushIfDirty();
@@ -1558,7 +1845,7 @@ export class CollaborationService implements Service {
       this.persistCheckpoint();
       return;
     }
-    this.syncSelectionLocks();
+    this.syncSelectionLocks(false);
 
     const working = this.snapshotMap();
     const touchedIds = objectIdsFromPaths(changedStagePaths(this.ackMap, working));
@@ -1580,14 +1867,10 @@ export class CollaborationService implements Service {
     }
 
     this.dirty = true;
-    try {
-      await this.queueAttachmentSync();
-    } catch (error) {
-      this.setStatus("error");
-      toast.error(`上传附件失败：${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
     this.flushIfDirty();
+    void this.queueAttachmentSync().catch((error) => {
+      toast.error(`上传附件失败：${error instanceof Error ? error.message : String(error)}`);
+    });
     this.persistCheckpoint();
   }
 
@@ -1609,12 +1892,12 @@ export class CollaborationService implements Service {
     }
   }
 
-  private syncSelectionLocks() {
+  private syncSelectionLocks(allowRenew = true) {
     if (!this.isActive || !this.transport.connected || !this.canEdit || !this.serverCapabilities.locks) {
       this.releaseSelectionLocks();
       return;
     }
-    const selected = this.project.stageManager.getSelectedStageObjects().map((object) => String(object.uuid));
+    const selected = this.project.stageManager.getSelectedStageObjectsRaw().map((object) => String(object.uuid));
     const free = selected.filter((id) => {
       const lock = this.locks.find((item) => item.objectId === id);
       return !lock || lock.sessionId === this.sessionId;
@@ -1624,7 +1907,7 @@ export class CollaborationService implements Service {
     if (removed.length > 0) this.sendLockChunks("lock_release", removed);
     if (added.length > 0) {
       this.sendLockChunks("lock_acquire", added);
-    } else {
+    } else if (allowRenew) {
       const owned = free.filter((id) =>
         this.locks.some((item) => item.objectId === id && item.sessionId === this.sessionId),
       );
@@ -1731,7 +2014,7 @@ export class CollaborationService implements Service {
         Boolean(this.inFlightOpId) ||
         this.conflicts.length > 0 ||
         changedStagePaths(this.ackMap, this.snapshotMap()).length > 0);
-    this.persistCheckpoint();
+    this.persistCheckpoint(true);
     if (pending) {
       toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
     }

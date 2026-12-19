@@ -26,6 +26,7 @@ import { ConnectableEntity } from "@/core/stage/stageObject/abstract/Connectable
 import { Entity } from "@/core/stage/stageObject/abstract/StageEntity";
 import { CollisionBox } from "@/core/stage/stageObject/collisionBox/collisionBox";
 import { LineEdge } from "@/core/stage/stageObject/association/LineEdge";
+import { ImageNode } from "@/core/stage/stageObject/entity/ImageNode";
 import { PenStroke } from "@/core/stage/stageObject/entity/PenStroke";
 import { Section } from "@/core/stage/stageObject/entity/Section";
 import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
@@ -148,6 +149,28 @@ describe("StageManager.updateReferences", () => {
 
     expect([first.shiftingIndex, second.shiftingIndex].sort()).toEqual([-1, 1]);
     expect(selfLoop.shiftingIndex).toBe(0);
+  });
+
+  it("finds selected background images without making them normal selectable entities", () => {
+    const background = Object.assign(Object.create(ImageNode.prototype), {
+      uuid: "background-image",
+      collisionBox: new CollisionBox([new Rectangle(new Vector(0, 0), new Vector(200, 150))]),
+      isBackground: true,
+      _isSelected: true,
+    }) as ImageNode;
+    const foreground = Object.assign(Object.create(ImageNode.prototype), {
+      uuid: "foreground-image",
+      collisionBox: new CollisionBox([new Rectangle(new Vector(300, 0), new Vector(100, 100))]),
+      isBackground: false,
+      _isSelected: false,
+    }) as ImageNode;
+    const manager = createStageManager([background, foreground]);
+
+    expect(manager.findEntityByLocation(new Vector(10, 10))).toBeNull();
+    expect(manager.findBackgroundImageByLocation(new Vector(10, 10))).toBe(background);
+    expect(manager.getSelectedImageNodes()).toEqual([background]);
+    expect(manager.getSelectedEntities()).toEqual([]);
+    expect(manager.getSelectedStageObjectsRaw()).toEqual([background]);
   });
 
   it("scans the association list once regardless of entity count", () => {

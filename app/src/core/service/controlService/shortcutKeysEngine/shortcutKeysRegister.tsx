@@ -315,6 +315,8 @@ const whenHasSelectedSections: KeyBindWhen = (project) =>
   !!project && project.stageManager.getSelectedEntities().some((entity) => entity instanceof Section);
 const whenHasSelectedImageNodes: KeyBindWhen = (project) =>
   !!project && project.stageManager.getSelectedEntities().some((entity) => entity instanceof ImageNode);
+const whenHasSelectedBackgroundImageNodes: KeyBindWhen = (project) =>
+  !!project && project.stageManager.getSelectedImageNodes().some((node) => node.isBackground);
 const whenHasSelectedUrlNodes: KeyBindWhen = (project) =>
   !!project && project.stageManager.getSelectedEntities().some((entity) => entity instanceof UrlNode);
 const whenHasSelectedLineEdges: KeyBindWhen = (project) =>
@@ -457,6 +459,10 @@ export const allKeyBinds: KeyBindItem[] = [
     when: whenKeyboardOnlyOpen,
     onPress: (project) => {
       if (!project!.keyboardOnlyEngine.isOpenning()) return;
+      if (project!.collaboration.isActive) {
+        project!.collaboration.requestUndo();
+        return;
+      }
       project!.historyManager.undo();
     },
   },
@@ -467,6 +473,10 @@ export const allKeyBinds: KeyBindItem[] = [
     when: whenKeyboardOnlyOpen,
     onPress: (project) => {
       if (!project!.keyboardOnlyEngine.isOpenning()) return;
+      if (project!.collaboration.isActive) {
+        project!.collaboration.requestRedo();
+        return;
+      }
       project!.historyManager.redo();
     },
   },
@@ -2287,13 +2297,11 @@ export const allKeyBinds: KeyBindItem[] = [
     id: "unsetSelectedImageAsBackground",
     defaultKey: "i S-b",
     icon: SquareSquare,
-    when: whenHasSelectedImageNodes,
+    when: whenHasSelectedBackgroundImageNodes,
     onPress: (project) => {
-      const selectedImageNodes = project!.stageManager
-        .getSelectedEntities()
-        .filter((entity) => entity instanceof ImageNode) as ImageNode[];
+      const selectedImageNodes = project!.stageManager.getSelectedImageNodes().filter((node) => node.isBackground);
       if (selectedImageNodes.length === 0) {
-        toast.error("请选中图片节点");
+        toast.error("请选中背景图片");
         return;
       }
       for (const imageNode of selectedImageNodes) {

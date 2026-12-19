@@ -99,6 +99,22 @@ export type Viewport = { x: number; y: number; scale: number };
 export type ServerCapabilities = {
   locks?: boolean;
   reconcile?: boolean;
+  undoStack?: boolean;
+};
+
+export type SkippedOperationChange = {
+  uuid: string;
+  path?: string;
+  reason: string;
+};
+
+export type UndoState = {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  topUndoOpId?: string;
+  topRedoOpId?: string;
 };
 
 export type ElementLock = {
@@ -205,6 +221,8 @@ export type ClientToServerMessage =
   | { type: "lock_acquire"; objectIds: string[]; requestId: string }
   | { type: "lock_renew"; objectIds: string[] }
   | { type: "lock_release"; objectIds: string[] }
+  | { type: "undo"; requestId: string; targetOpId?: string | null }
+  | { type: "redo"; requestId: string; targetOpId?: string | null }
   | { type: "ping" };
 
 export type ServerToClientMessage =
@@ -224,6 +242,7 @@ export type ServerToClientMessage =
       locks?: ElementLock[];
       protocolVersion?: number;
       capabilities?: ServerCapabilities;
+      ownUndoState?: UndoState;
     }
   | { type: "op"; version: number; delta: unknown; from: string; opId: string }
   | {
@@ -245,6 +264,18 @@ export type ServerToClientMessage =
   | { type: "view_invite"; sessionId: string; targetSessionId?: string | null }
   | { type: "lock_result"; requestId: string; granted: string[]; denied: LockDenied[] }
   | { type: "lock_changed"; locks: ElementLock[] }
+  | { type: "undo_state"; userId: string; state: UndoState }
+  | {
+      type: "undo_result";
+      requestId: string;
+      action: "undo" | "redo";
+      ok: boolean;
+      version: number;
+      reason?: string;
+      skipped?: SkippedOperationChange[];
+      cascaded?: string[];
+      targetOpId?: string;
+    }
   | { type: "member_update"; member: CollabMember }
   | { type: "edit_request"; request: EditRequest }
   | { type: "room_update"; room: RoomSummary }
