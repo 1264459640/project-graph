@@ -110,6 +110,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             cmd::macos_menu::style_macos_menu_icons,
+            cmd::auth_secret::auth_secret_set,
+            cmd::auth_secret::auth_secret_get,
+            cmd::auth_secret::auth_secret_delete,
             cmd::device::get_device_id,
             #[cfg(debug_assertions)]
             cli_desktop_acceptance::load_cli_desktop_acceptance_manifest,

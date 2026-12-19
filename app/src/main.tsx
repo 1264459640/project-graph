@@ -128,25 +128,29 @@ async function loadSyncModules() {
 async function initAuth() {
   try {
     const session = await UserState.getSession();
-    if (session?.token) {
-      const serverConfig = await UserState.getServerConfig();
-      const client = createAuthClientFor(session.serverApiBaseUrl || serverConfig.apiBaseUrl);
-      if (client) {
-        // 验证 session 是否仍然有效
-        const { data } = await client.getSession();
-        if (data?.user) {
-          store.set(currentUserAtom, data.user as AuthUser);
-        } else {
-          // token 失效，清理本地存储
-          await UserState.clearSession();
-        }
-      } else {
-        await UserState.clearSession();
-      }
+    if (!session?.token) return;
+    if (session.user) store.set(currentUserAtom, session.user as AuthUser);
+    const serverConfig = await UserState.getServerConfig();
+    const client = createAuthClientFor(session.serverApiBaseUrl || serverConfig.apiBaseUrl);
+    if (!client) {
+      await UserState.clearSession();
+      store.set(currentUserAtom, null);
+      return;
     }
-  } catch {
-    // 网络错误等不影响启动，清理本地 session 即可
-    await UserState.clearSession();
+    const { data, error } = await client.getSession({
+      fetchOptions: { headers: { Authorization: `Bearer ${session.token}` } },
+    });
+    if (data?.user) {
+      store.set(currentUserAtom, data.user as AuthUser);
+      return;
+    }
+    if (!error || error.status === 401 || error.status === 403) {
+      await UserState.clearSession();
+      store.set(currentUserAtom, null);
+    }
+  } catch (error) {
+    // 网络不可达或服务器未启动时保留已保存的登录信息，避免误退出
+    console.warn("[auth] 恢复登录状态失败，保留本地会话", error);
   } finally {
     store.set(isAuthLoadingAtom, false);
   }

@@ -53,13 +53,22 @@ export default function AccountTab() {
         user={user}
         serverConfig={serverConfig}
         onSignOut={async () => {
-          const client = createAuthClientFor(serverConfig.apiBaseUrl);
-          if (client) {
-            await client.signOut();
+          try {
+            const session = await UserState.getSession();
+            const baseUrl = session?.serverApiBaseUrl || serverConfig.apiBaseUrl;
+            const client = createAuthClientFor(baseUrl);
+            if (client) {
+              await client.signOut();
+            }
+          } catch (error) {
+            toast.error(
+              `服务器退出登录失败：${error instanceof Error ? error.message : String(error)}，已清除本地登录`,
+            );
+          } finally {
+            await UserState.clearSession();
+            store.set(currentUserAtom, null);
+            toast.success("已退出登录");
           }
-          await UserState.clearSession();
-          store.set(currentUserAtom, null);
-          toast.success("已退出登录");
         }}
       />
     );
@@ -103,9 +112,9 @@ function ServerSettings({
         setStatus(`连接失败：HTTP ${response.status}`);
         return;
       }
-      const info = (await response.json()) as { serverName?: string; registrationOpen?: boolean };
+      const info = (await response.json()) as { name?: string; serverName?: string; registrationOpen?: boolean };
       setStatus(
-        `连接成功：${info.serverName || "协作服务器"}（${info.registrationOpen === false ? "暂未开放注册" : "开放注册"}）`,
+        `连接成功：${info.serverName || info.name || "协作服务器"}（${info.registrationOpen === false ? "暂未开放注册" : "开放注册"}）`,
       );
     } catch (error) {
       setStatus(`连接失败：${error instanceof Error ? error.message : String(error)}`);
