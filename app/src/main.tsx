@@ -1,6 +1,6 @@
 import { runCli } from "@/cli";
 import { Toaster } from "@/components/ui/sonner";
-import { authClient } from "@/core/service/AuthClient";
+import { createAuthClientFor } from "@/core/service/AuthClient";
 import { MouseLocation } from "@/core/service/controlService/MouseLocation";
 import { RecentFileManager } from "@/core/service/dataFileService/RecentFileManager";
 import { StartFilesManager } from "@/core/service/dataFileService/StartFilesManager";
@@ -126,19 +126,21 @@ async function loadSyncModules() {
 
 /** 初始化认证状态：从持久化存储中恢复 session */
 async function initAuth() {
-  if (!authClient) {
-    store.set(isAuthLoadingAtom, false);
-    return;
-  }
   try {
     const session = await UserState.getSession();
     if (session?.token) {
-      // 验证 session 是否仍然有效
-      const { data } = await authClient.getSession();
-      if (data?.user) {
-        store.set(currentUserAtom, data.user as AuthUser);
+      const serverConfig = await UserState.getServerConfig();
+      const client = createAuthClientFor(session.serverApiBaseUrl || serverConfig.apiBaseUrl);
+      if (client) {
+        // 验证 session 是否仍然有效
+        const { data } = await client.getSession();
+        if (data?.user) {
+          store.set(currentUserAtom, data.user as AuthUser);
+        } else {
+          // token 失效，清理本地存储
+          await UserState.clearSession();
+        }
       } else {
-        // token 失效，清理本地存储
         await UserState.clearSession();
       }
     }
