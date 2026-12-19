@@ -30,7 +30,7 @@ import { Vector } from "@graphif/data-structures";
 import { Rectangle } from "@graphif/shapes";
 import { useAtomValue } from "jotai";
 import { Copy, DoorOpen, Eye, LogIn, Plus, RefreshCcw, Send, Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 const COLLAB_WINDOW_TITLE = "协作";
@@ -38,7 +38,7 @@ const COLLAB_WINDOW_TITLE = "协作";
 function statusLabel(status: CollaborationStatus): string {
   switch (status) {
     case "idle":
-      return "未连接";
+      return "未加入房间";
     case "connecting":
       return "连接中";
     case "synced":
@@ -172,40 +172,64 @@ function RoomBrowser({
   onJoinRoom: (room: RoomSummary) => Promise<void>;
   disabled: boolean;
 }) {
-  const [scope, setScope] = useState<RoomsScope>("public");
+  const [scope, setScope] = useState<RoomsScope>("mine");
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const scopeRef = useRef<RoomsScope>(scope);
+  const requestSeq = useRef(0);
+  scopeRef.current = scope;
 
-  const refresh = async (target: RoomsScope) => {
-    setLoading(true);
+  const refresh = useCallback(async (target: RoomsScope, silent = false) => {
+    const seq = ++requestSeq.current;
+    if (!silent) setLoading(true);
     setError("");
     try {
       await prepareCollabServerBase();
       const session = await UserState.getSession();
       if (!session?.token) {
-        setError("请先在「设置 → 账户」登录账号");
-        setRooms([]);
+        if (seq === requestSeq.current) {
+          setError("请先在「设置 → 账户」登录账号");
+          setRooms([]);
+        }
         return;
       }
-      setRooms(await listCollabRooms(session.token, target));
+      const nextRooms = await listCollabRooms(session.token, target);
+      if (seq === requestSeq.current) setRooms(nextRooms);
     } catch (e) {
-      setError(errMsg(e));
+      if (seq === requestSeq.current) setError(errMsg(e));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void refresh(scope);
-  }, [scope]);
+  }, [scope, refresh]);
+
+  useEffect(() => {
+    const refreshSilently = () => {
+      if (document.visibilityState === "visible") void refresh(scopeRef.current, true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") refreshSilently();
+    };
+    window.addEventListener("focus", refreshSilently);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const timer = setInterval(refreshSilently, 15_000);
+    return () => {
+      window.removeEventListener("focus", refreshSilently);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      clearInterval(timer);
+    };
+  }, [refresh]);
 
   return (
     <section className="space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">发现画布</h3>
         <Button size="icon" variant="ghost" className="size-7" onClick={() => void refresh(scope)} title="刷新">
-          <RefreshCcw className="size-3.5" />
+          <RefreshCcw className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
       </div>
       <div className="flex gap-1">
@@ -225,7 +249,13 @@ function RoomBrowser({
       {loading ? (
         <p className="text-muted-foreground text-xs">加载中...</p>
       ) : rooms.length === 0 ? (
-        <p className="text-muted-foreground text-xs">暂无画布</p>
+        <p className="text-muted-foreground text-xs">
+          {scope === "public"
+            ? "暂无公开画布（未公开的画布可在「我的」中查看）"
+            : scope === "mine"
+              ? "你还没有上传过画布"
+              : "暂无加入过的画布"}
+        </p>
       ) : (
         <div className="flex max-h-56 flex-col gap-1.5 overflow-auto">
           {rooms.map((room) => (
@@ -877,7 +907,7 @@ export default function CollaborationWindow() {
 
       <div className="text-muted-foreground space-y-0.5 text-xs">
         <div>
-          服务器连接：
+          协作连接：
           <span className="text-foreground">
             {state.status === "connecting"
               ? "正在连接协作服务器..."
@@ -887,7 +917,7 @@ export default function CollaborationWindow() {
                   ? "与协作服务器的连接已断开"
                   : state.status === "error"
                     ? "连接协作服务器出错"
-                    : "尚未连接协作服务器"}
+                    : "尚未加入协作房间，创建或加入房间后会自动连接协作服务器"}
           </span>
         </div>
         <div>
