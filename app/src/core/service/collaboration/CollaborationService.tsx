@@ -5,14 +5,28 @@ import { Vector } from "@graphif/data-structures";
 import { deserialize, serialize } from "@graphif/serializer";
 import { toast } from "sonner";
 import {
+  createCollabEditRequest,
   createCollabRoom,
   downloadCollabAttachment,
   joinCollabRoom,
   listCollabAttachments,
+  resolveCollabEditRequest,
+  setCollabMemberRole,
+  updateCollabRoom,
   uploadCollabAttachment,
 } from "./CollabApi";
-import type { CollabMember, CollabPresence, CollabRole, ServerToClientMessage } from "./CollabProtocol";
-import { CollabTransport } from "./CollabTransport";
+import type {
+  ChatMessage,
+  CollabMember,
+  CollabPresence,
+  CollabRole,
+  EditRequest,
+  JoinRoomParams,
+  RoomSettingsInput,
+  RoomSummary,
+  ServerToClientMessage,
+} from "./CollabProtocol";
+import { CollabTransport, deriveCollabHttpBase, setActiveCollabHttpBase } from "./CollabTransport";
 import {
   cloneStageMap,
   diffStageMap,
@@ -37,6 +51,8 @@ export type CollabStateSnapshot = {
   presences: CollabPresence[];
   userId: string | null;
   sessionId: string | null;
+  room: RoomSummary | null;
+  editRequests: EditRequest[];
 };
 
 export type RemoteCursor = {
@@ -49,8 +65,30 @@ export type RemoteCursorChat = RemoteCursor & {
   text: string;
 };
 
+export type RemoteViewport = {
+  sessionId: string;
+  x: number;
+  y: number;
+  scale: number;
+};
+
+export type RemoteViewportWithPresence = RemoteViewport & {
+  name: string;
+  color: string;
+};
+
 const CURSOR_SEND_INTERVAL_MS = 33;
 const CURSOR_CHAT_TIMEOUT_MS = 5_000;
+const VIEWPORT_SEND_INTERVAL_MS = 200;
+
+/** 根据已保存的账户服务器配置设置协作 HTTP 地址 */
+export async function prepareCollabServerBase(): Promise<string> {
+  const [session, config] = await Promise.all([UserState.getSession(), UserState.getServerConfig()]);
+  const apiBase = session?.serverApiBaseUrl || config.apiBaseUrl;
+  const base = deriveCollabHttpBase(apiBase, config.collabBaseUrl);
+  setActiveCollabHttpBase(base);
+  return base;
+}
 
 @service("collaboration")
 export class CollaborationService implements Service {
@@ -68,8 +106,14 @@ export class CollaborationService implements Service {
   private dirty = false;
   private userId: string | null = null;
   private sessionId: string | null = null;
+  private room: RoomSummary | null = null;
+  private editRequests: EditRequest[] = [];
+  private chats: ChatMessage[] = [];
   private readonly remoteCursors = new Map<string, RemoteCursor>();
   private readonly remoteCursorChats = new Map<string, RemoteCursorChat>();
+  private readonly remoteViewports = new Map<string, RemoteViewport>();
+  private viewportTimer: ReturnType<typeof setInterval> | null = null;
+  private lastSentViewport: { x: number; y: number; scale: number } | null = null;
   private lastCursorSentAt = 0;
   private lastLocalCursor: RemoteCursor | null = null;
   private cursorChatInput: HTMLInputElement | null = null;
@@ -140,6 +184,31 @@ export class CollaborationService implements Service {
     return [...this.remoteCursorChats.values()];
   }
 
+  getRemoteViewports(): RemoteViewportWithPresence[] {
+    const result: RemoteViewportWithPresence[] = [];
+    for (const viewport of this.remoteViewports.values()) {
+      const presence = this.presences.find((p) => p.sessionId === viewport.sessionId);
+      result.push({
+        ...viewport,
+        name: presence?.name || presence?.email || "协作者",
+        color: presence?.color || "#3b82f6",
+      });
+    }
+    return result;
+  }
+
+  getChats(): ChatMessage[] {
+    return [...this.chats];
+  }
+
+  getEditRequests(): EditRequest[] {
+    return [...this.editRequests];
+  }
+
+  getCurrentRoom(): RoomSummary | null {
+    return this.room;
+  }
+
   openCursorChat() {
     if (!this.isActive || !this.transport.connected || this.cursorChatInput) return;
     const location = this.lastLocalCursor ?? this.project.renderer.transformView2World(new Vector(0, 0));
@@ -186,7 +255,21 @@ export class CollaborationService implements Service {
       presences: [...this.presences],
       userId: this.userId,
       sessionId: this.sessionId,
+      room: this.room,
+      editRequests: [...this.editRequests],
     };
+  }
+
+  private emitChats() {
+    this.project.emit("collab-chats", this.getChats());
+  }
+
+  private resetRoomRuntimeState() {
+    this.remoteViewports.clear();
+    this.chats = [];
+    this.editRequests = [];
+    this.room = null;
+    this.lastSentViewport = null;
   }
 
   private emitState() {
@@ -267,17 +350,27 @@ export class CollaborationService implements Service {
     }
   }
 
-  async createRoom(): Promise<{ roomId: string; inviteCode: string }> {
+  async createRoom(options: RoomSettingsInput = {}): Promise<{ roomId: string; inviteCode: string; roomCode: string }> {
     const session = await UserState.getSession();
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
+    await prepareCollabServerBase();
 
     const stage = this.snapshotMap();
     const created = await createCollabRoom(session.token, {
       stage,
       tags: this.project.tags,
       references: this.project.references,
+      title: options.title,
+      description: options.description,
+      roomCode: options.roomCode || undefined,
+      listed: options.listed,
+      inviteRequired: options.inviteRequired,
+      password: options.password,
+      defaultRole: options.defaultRole,
+      editPolicy: options.editPolicy,
     });
 
+    this.resetRoomRuntimeState();
     this.roomId = created.roomId;
     this.inviteCode = created.inviteCode;
     this.version = created.version;
@@ -286,19 +379,47 @@ export class CollaborationService implements Service {
     this.role = created.members.find((m) => m.userId === session.user.id)?.role ?? "owner";
     this.userId = session.user.id;
     this.sessionToken = session.token;
+    this.room = {
+      roomId: created.roomId,
+      roomCode: created.roomCode,
+      title: created.title,
+      description: created.description,
+      ownerId: created.ownerId,
+      listed: created.listed,
+      inviteRequired: created.inviteRequired,
+      requiresPassword: created.requiresPassword,
+      defaultRole: created.defaultRole,
+      editPolicy: created.editPolicy,
+      version: created.version,
+      memberCount: created.members.length,
+      createdAt: created.createdAt,
+      updatedAt: created.updatedAt,
+    };
+    this.editRequests = created.editRequests ?? [];
+    this.chats = [];
     this.emitState();
+    this.emitChats();
 
     await this.queueAttachmentSync();
     await this.connectWs(session.token, created.roomId);
-    toast.success(`协作房间已创建，邀请码：${created.inviteCode}`);
-    return { roomId: created.roomId, inviteCode: created.inviteCode };
+    toast.success(`协作房间已创建，房间号：${created.roomCode}`);
+    return { roomId: created.roomId, inviteCode: created.inviteCode, roomCode: created.roomCode };
   }
 
-  async joinRoom(inviteCode: string): Promise<void> {
+  async joinRoom(params: JoinRoomParams | string): Promise<void> {
     const session = await UserState.getSession();
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
+    await prepareCollabServerBase();
 
-    const joined = await joinCollabRoom(session.token, inviteCode);
+    const joinParams: JoinRoomParams = typeof params === "string" ? { roomCode: params } : params;
+    const cleaned: JoinRoomParams = {
+      roomId: joinParams.roomId || undefined,
+      roomCode: joinParams.roomCode?.trim() || undefined,
+      inviteCode: joinParams.inviteCode?.trim() || undefined,
+      password: joinParams.password || undefined,
+    };
+    const joined = await joinCollabRoom(session.token, cleaned);
+    this.resetRoomRuntimeState();
     this.roomId = joined.roomId;
     this.inviteCode = joined.inviteCode;
     this.version = joined.version;
@@ -306,6 +427,24 @@ export class CollaborationService implements Service {
     this.role = joined.you.role;
     this.userId = session.user.id;
     this.sessionToken = session.token;
+    this.room = {
+      roomId: joined.roomId,
+      roomCode: joined.roomCode,
+      title: joined.title,
+      description: joined.description,
+      ownerId: joined.ownerId,
+      listed: joined.listed,
+      inviteRequired: joined.inviteRequired,
+      requiresPassword: joined.requiresPassword,
+      defaultRole: joined.defaultRole,
+      editPolicy: joined.editPolicy,
+      version: joined.version,
+      memberCount: joined.members.length,
+      createdAt: joined.createdAt,
+      updatedAt: joined.updatedAt,
+    };
+    this.editRequests = joined.editRequests ?? [];
+    this.chats = [];
     this.applyStageMap(joined.stage, joined.tags, joined.references);
     const attachments = await listCollabAttachments(session.token, joined.roomId);
     await this.downloadAttachments([
@@ -313,12 +452,14 @@ export class CollaborationService implements Service {
       ...attachments.map((attachment) => attachment.attachmentId),
     ]);
     this.emitState();
+    this.emitChats();
 
     await this.connectWs(session.token, joined.roomId);
     toast.success("已加入协作房间");
   }
 
   private connectWs(token: string, roomId: string): Promise<void> {
+    this.startViewportBroadcast();
     this.setStatus("connecting");
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -336,7 +477,14 @@ export class CollaborationService implements Service {
             this.role = msg.you.role;
             this.sessionId = msg.you.sessionId;
             this.userId = msg.you.userId;
+            if (msg.room) this.room = msg.room;
+            if (msg.editRequests) this.editRequests = msg.editRequests;
+            if (msg.chatHistory) {
+              this.chats = msg.chatHistory;
+              this.emitChats();
+            }
             this.setStatus("synced");
+            this.pushViewportNow();
             settled = true;
             resolve();
             return;
@@ -380,6 +528,8 @@ export class CollaborationService implements Service {
           this.presences = this.presences.filter((p) => p.sessionId !== msg.presence.sessionId);
           this.remoteCursors.delete(msg.presence.sessionId);
           this.remoteCursorChats.delete(msg.presence.sessionId);
+          this.remoteViewports.delete(msg.presence.sessionId);
+          this.project.loop();
         } else {
           const idx = this.presences.findIndex((p) => p.sessionId === msg.presence.sessionId);
           if (idx >= 0) this.presences[idx] = msg.presence;
@@ -413,12 +563,206 @@ export class CollaborationService implements Service {
         this.project.emit("collab-members", this.members);
         this.emitState();
         break;
+      case "viewport":
+        if (msg.sessionId === this.sessionId) break;
+        this.remoteViewports.set(msg.sessionId, {
+          sessionId: msg.sessionId,
+          x: msg.x,
+          y: msg.y,
+          scale: msg.scale,
+        });
+        this.project.loop();
+        break;
+      case "chat":
+        this.chats = [...this.chats, msg.message].slice(-200);
+        this.emitChats();
+        break;
+      case "view_invite":
+        if (msg.sessionId === this.sessionId) break;
+        if (msg.targetSessionId && msg.targetSessionId !== this.sessionId) break;
+        this.showViewInvite(msg.sessionId);
+        break;
+      case "member_update": {
+        const idx = this.members.findIndex((m) => m.userId === msg.member.userId);
+        if (idx >= 0) this.members[idx] = msg.member;
+        else this.members.push(msg.member);
+        if (msg.member.userId === this.userId) {
+          const prevRole = this.role;
+          this.role = msg.member.role;
+          if (prevRole !== "viewer" && msg.member.role === "viewer") {
+            toast.message("你已被调整为只读权限");
+          }
+        }
+        this.presences = this.presences.map((p) =>
+          p.userId === msg.member.userId ? { ...p, role: msg.member.role } : p,
+        );
+        this.project.emit("collab-members", this.members);
+        this.project.emit("collab-presences", this.presences);
+        this.emitState();
+        break;
+      }
+      case "edit_request": {
+        const idx = this.editRequests.findIndex((r) => r.id === msg.request.id);
+        if (idx >= 0) this.editRequests[idx] = msg.request;
+        else this.editRequests = [...this.editRequests, msg.request];
+        if (msg.request.userId === this.userId && msg.request.status !== "pending") {
+          toast.message(msg.request.status === "approved" ? "编辑权限申请已通过" : "编辑权限申请被拒绝");
+        } else if (this.role === "owner" && msg.request.status === "pending") {
+          toast.message(`${msg.request.name || msg.request.email} 申请编辑权限`);
+        }
+        this.emitState();
+        break;
+      }
+      case "room_update":
+        this.room = msg.room;
+        this.emitState();
+        break;
       case "error":
         toast.error(`协作错误：${msg.message}`);
         break;
       default:
         break;
     }
+  }
+
+  private showViewInvite(fromSessionId: string) {
+    const presence = this.presences.find((p) => p.sessionId === fromSessionId);
+    const name = presence?.name || presence?.email || "协作者";
+    toast.message(`${name} 邀请你观看他的视角`, {
+      action: { label: "查看", onClick: () => this.acceptViewInvite(fromSessionId) },
+    });
+  }
+
+  acceptViewInvite(fromSessionId: string) {
+    const viewport = this.remoteViewports.get(fromSessionId);
+    if (!viewport) {
+      toast.message("对方尚未同步视角范围");
+      return;
+    }
+    this.project.camera.location = new Vector(viewport.x, viewport.y);
+    this.project.camera.targetLocationByScale = new Vector(viewport.x, viewport.y);
+    this.project.camera.currentScale = Math.max(0.001, viewport.scale);
+    this.project.camera.targetScale = Math.max(0.001, viewport.scale);
+    this.project.camera.stopImmediately();
+    this.project.loop();
+  }
+
+  inviteToView(targetSessionId?: string) {
+    if (!this.transport.connected) return;
+    this.pushViewportNow();
+    this.transport.send({ type: "view_invite", targetSessionId: targetSessionId ?? null });
+    toast.success("已发送视角邀请");
+  }
+
+  sendChat(text: string) {
+    const cleaned = text.trim();
+    if (!cleaned || !this.transport.connected) return;
+    this.transport.send({ type: "chat", text: cleaned });
+  }
+
+  async requestEdit(message = ""): Promise<void> {
+    if (!this.roomId || !this.sessionToken) return;
+    await prepareCollabServerBase();
+    const request = await createCollabEditRequest(this.sessionToken, this.roomId, message);
+    const idx = this.editRequests.findIndex((r) => r.id === request.id);
+    if (idx >= 0) this.editRequests[idx] = request;
+    else this.editRequests = [...this.editRequests, request];
+    this.emitState();
+    toast.success("已提交编辑权限申请");
+  }
+
+  async resolveEditRequest(requestId: string, approve: boolean): Promise<void> {
+    if (!this.roomId || !this.sessionToken) return;
+    await prepareCollabServerBase();
+    const result = await resolveCollabEditRequest(this.sessionToken, this.roomId, requestId, approve);
+    const idx = this.editRequests.findIndex((r) => r.id === result.request.id);
+    if (idx >= 0) this.editRequests[idx] = result.request;
+    if (result.member) {
+      const mIdx = this.members.findIndex((m) => m.userId === result.member!.userId);
+      if (mIdx >= 0) {
+        this.members[mIdx] = { ...this.members[mIdx], role: result.member.role as CollabRole };
+        this.project.emit("collab-members", this.members);
+      }
+    }
+    this.emitState();
+    toast.success(approve ? "已批准编辑权限" : "已拒绝编辑权限");
+  }
+
+  async setMemberRole(userId: string, role: "editor" | "viewer"): Promise<void> {
+    if (!this.roomId || !this.sessionToken) return;
+    await prepareCollabServerBase();
+    await setCollabMemberRole(this.sessionToken, this.roomId, userId, role);
+    const idx = this.members.findIndex((m) => m.userId === userId);
+    if (idx >= 0) {
+      this.members[idx] = { ...this.members[idx], role };
+      this.project.emit("collab-members", this.members);
+    }
+    this.emitState();
+  }
+
+  async updateRoomSettings(patch: RoomSettingsInput): Promise<void> {
+    if (!this.roomId || !this.sessionToken) return;
+    await prepareCollabServerBase();
+    const updated = await updateCollabRoom(this.sessionToken, this.roomId, patch);
+    this.room = {
+      roomId: updated.roomId,
+      roomCode: updated.roomCode,
+      title: updated.title,
+      description: updated.description,
+      ownerId: updated.ownerId,
+      listed: updated.listed,
+      inviteRequired: updated.inviteRequired,
+      requiresPassword: updated.requiresPassword,
+      defaultRole: updated.defaultRole,
+      editPolicy: updated.editPolicy,
+      version: updated.version,
+      memberCount: updated.members.length,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
+    };
+    this.inviteCode = updated.inviteCode;
+    this.editRequests = updated.editRequests ?? this.editRequests;
+    this.emitState();
+    toast.success("房间设置已更新");
+  }
+
+  private startViewportBroadcast() {
+    if (this.viewportTimer) return;
+    this.viewportTimer = setInterval(() => {
+      this.pushViewport();
+    }, VIEWPORT_SEND_INTERVAL_MS);
+  }
+
+  private stopViewportBroadcast() {
+    if (this.viewportTimer) {
+      clearInterval(this.viewportTimer);
+      this.viewportTimer = null;
+    }
+  }
+
+  private currentViewport() {
+    const camera = this.project.camera;
+    return {
+      x: Math.round(camera.location.x * 100) / 100,
+      y: Math.round(camera.location.y * 100) / 100,
+      scale: Math.round(camera.currentScale * 10000) / 10000,
+    };
+  }
+
+  private pushViewport() {
+    if (!this.isActive || !this.transport.connected) return;
+    const vp = this.currentViewport();
+    const last = this.lastSentViewport;
+    if (last && last.x === vp.x && last.y === vp.y && last.scale === vp.scale) return;
+    this.lastSentViewport = vp;
+    this.transport.send({ type: "viewport", ...vp });
+  }
+
+  private pushViewportNow() {
+    if (!this.isActive || !this.transport.connected) return;
+    const vp = this.currentViewport();
+    this.lastSentViewport = vp;
+    this.transport.send({ type: "viewport", ...vp });
   }
 
   private handleRemoteOp(msg: Extract<ServerToClientMessage, { type: "op" }>) {
@@ -581,7 +925,9 @@ export class CollaborationService implements Service {
   }
 
   leave() {
+    this.stopViewportBroadcast();
     this.transport.disconnect();
+    this.resetRoomRuntimeState();
     this.roomId = null;
     this.inviteCode = null;
     this.role = null;
@@ -599,6 +945,7 @@ export class CollaborationService implements Service {
     this.sessionToken = null;
     this.syncedAttachments.clear();
     this.ackMap = emptyStageMap();
+    this.emitChats();
     this.setStatus("idle");
   }
 

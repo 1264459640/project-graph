@@ -90,11 +90,13 @@ export async function onStartCollaboration() {
       toast.message(`已在协作中，邀请码：${project.collaboration.currentInviteCode}`);
       return;
     }
-    const { inviteCode } = await project.collaboration.createRoom();
+    const { roomCode, inviteCode } = await project.collaboration.createRoom();
     CollaborationWindow.open();
-    await Dialog.buttons("协作房间已创建", `邀请码：${inviteCode}\n把邀请码发给同伴即可加入。`, [
-      { id: "ok", label: "确定" },
-    ]);
+    await Dialog.buttons(
+      "协作房间已创建",
+      `房间号：${roomCode}\n邀请码：${inviteCode}\n把房间号或邀请码发给同伴即可加入。`,
+      [{ id: "ok", label: "确定" }],
+    );
   } catch (e) {
     if (e instanceof Error && e.message === "forbidden") {
       toast.error("多人协作目前处于早期阶段，为防止滥用，请先在群内联系开发者获取邀请码");
@@ -110,18 +112,42 @@ export async function onJoinCollaboration() {
     toast.error("云服务未启用（缺少 LR_API_BASE_URL）");
     return;
   }
-  const inviteCode = await Dialog.input("加入协作", "请输入房间邀请码", {
-    placeholder: "例如 ABCD1234",
+  const roomInput = await Dialog.input("加入协作", "请输入房间号（也可填邀请码）", {
+    placeholder: "例如 team-plan 或 ABCD1234",
   });
-  if (!inviteCode?.trim()) return;
+  if (!roomInput?.trim()) return;
+  const code = roomInput.trim();
+  // 8 位大写字母数字通常为邀请码，否则按房间号处理
+  const looksLikeInviteCode = /^[A-Za-z0-9]{8}$/.test(code);
 
-  const project = new Project(URI.parse(`collab:${inviteCode.trim().toUpperCase()}`));
+  const project = new Project(URI.parse(`collab:${code.toLowerCase()}`));
   loadAllServicesBeforeInit(project);
   await project.init();
   loadAllServicesAfterInit(project);
 
+  const tryJoin = async (password?: string) => {
+    await project.collaboration.joinRoom({
+      roomCode: looksLikeInviteCode ? undefined : code,
+      inviteCode: looksLikeInviteCode ? code.toUpperCase() : undefined,
+      password,
+    });
+  };
+
   try {
-    await project.collaboration.joinRoom(inviteCode.trim());
+    try {
+      await tryJoin();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "";
+      if (!message.includes("密码")) throw e;
+      const password = await Dialog.input("加入协作", "该房间需要密码，请输入房间密码", {
+        placeholder: "房间密码",
+      });
+      if (!password) {
+        project.collaboration.dispose();
+        return;
+      }
+      await tryJoin(password);
+    }
     if (project.collaboration.currentRoomId) {
       project.uri = URI.parse(`collab:${project.collaboration.currentRoomId}`);
     }
