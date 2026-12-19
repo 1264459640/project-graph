@@ -206,8 +206,161 @@ export class Renderer {
     this.renderConnectingLine();
     this.renderKeyboardOnly();
     this.rendererLayerMovingLine();
+    this.renderCollabOverlays();
     this.project.searchContentHighlightRenderer.render(this.frameIndex, viewRectangle);
     // renderViewRectangle(viewRectangle);
+  }
+
+  private drawWorldRect(rect: Rectangle, color: string, dashed: boolean, fillAlpha = 0) {
+    const ctx = this.project.canvas.ctx;
+    const topLeft = this.transformWorld2View(rect.location);
+    const bottomRight = this.transformWorld2View(
+      new Vector(rect.location.x + rect.size.x, rect.location.y + rect.size.y),
+    );
+    const x = Math.min(topLeft.x, bottomRight.x);
+    const y = Math.min(topLeft.y, bottomRight.y);
+    const width = Math.abs(bottomRight.x - topLeft.x);
+    const height = Math.abs(bottomRight.y - topLeft.y);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    if (dashed) ctx.setLineDash([7, 5]);
+    if (fillAlpha > 0) {
+      ctx.globalAlpha = fillAlpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, width, height);
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeRect(x, y, width, height);
+    ctx.restore();
+  }
+
+  private renderCollabOverlays() {
+    if (!this.project.collaboration.isActive) return;
+    const stageObjects = this.project.stageManager.getStageObjects();
+    const byUuid = new Map(stageObjects.map((object) => [String(object.uuid), object]));
+    const ctx = this.project.canvas.ctx;
+    const badgeRects: { key: string; x: number; y: number; width: number; height: number }[] = [];
+    const viewMode = this.project.collaboration.getConflictViewMode();
+
+    for (const lock of this.project.collaboration.getLocks()) {
+      if (lock.sessionId === this.project.collaboration.currentSessionId) continue;
+      const object = byUuid.get(lock.objectId);
+      if (!object) continue;
+      const rect = object.collisionBox.getRectangle();
+      this.drawWorldRect(rect, lock.color || "#f59e0b", true, 0.08);
+      const label = `${lock.name || "协作者"} 正在编辑`;
+      const view = this.transformWorld2View(new Vector(rect.location.x, rect.location.y));
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const width = ctx.measureText(label).width + 12;
+      ctx.fillStyle = lock.color || "#f59e0b";
+      ctx.fillRect(view.x, view.y - 20, width, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, view.x + 6, view.y - 11);
+      ctx.restore();
+    }
+
+    const conflicts = this.project.collaboration.getConflicts();
+    const byEntity = new Map<string, typeof conflicts>();
+    for (const conflict of conflicts) {
+      if (!conflict.entityId) continue;
+      const list = byEntity.get(conflict.entityId) ?? [];
+      list.push(conflict);
+      byEntity.set(conflict.entityId, list);
+    }
+
+    for (const [entityId, list] of byEntity) {
+      const object = byUuid.get(entityId);
+      if (!object) continue;
+      const localRect = object.collisionBox.getRectangle();
+      let centerX = localRect.location.x + localRect.size.x / 2;
+      let centerY = localRect.location.y + localRect.size.y / 2;
+      let width = localRect.size.x;
+      let height = localRect.size.y;
+      const parsePoint = (value: unknown): { x?: number; y?: number } => {
+        if (Array.isArray(value)) {
+          return {
+            x: typeof value[0] === "number" ? value[0] : undefined,
+            y: typeof value[1] === "number" ? value[1] : undefined,
+          };
+        }
+        if (value && typeof value === "object") {
+          const record = value as { x?: unknown; y?: unknown };
+          return {
+            x: typeof record.x === "number" ? record.x : undefined,
+            y: typeof record.y === "number" ? record.y : undefined,
+          };
+        }
+        return {};
+      };
+      for (const conflict of list) {
+        const path = conflict.path;
+        if (path.endsWith("/location")) {
+          const point = parsePoint(conflict.serverValue);
+          if (point.x !== undefined) centerX = point.x;
+          if (point.y !== undefined) centerY = point.y;
+        } else if (path.endsWith("/location/x") && typeof conflict.serverValue === "number") {
+          centerX = conflict.serverValue;
+        } else if (path.endsWith("/location/y") && typeof conflict.serverValue === "number") {
+          centerY = conflict.serverValue;
+        } else if (path.endsWith("/size")) {
+          const size = parsePoint(conflict.serverValue);
+          if (size.x !== undefined) width = size.x;
+          if (size.y !== undefined) height = size.y;
+        } else if (path.endsWith("/size/x") && typeof conflict.serverValue === "number") {
+          width = conflict.serverValue;
+        } else if (path.endsWith("/size/y") && typeof conflict.serverValue === "number") {
+          height = conflict.serverValue;
+        }
+      }
+      const serverRect = new Rectangle(
+        new Vector(centerX - width / 2, centerY - height / 2),
+        new Vector(width, height),
+      );
+      if (viewMode !== "server") this.drawWorldRect(localRect, "#3b82f6", true, viewMode === "local" ? 0.08 : 0.05);
+      if (viewMode !== "local")
+        this.drawWorldRect(serverRect, "#f59e0b", viewMode === "overlay", viewMode === "server" ? 0.14 : 0.05);
+      if (viewMode === "overlay") {
+        const localCenter = new Vector(
+          localRect.location.x + localRect.size.x / 2,
+          localRect.location.y + localRect.size.y / 2,
+        );
+        const localView = this.transformWorld2View(localCenter);
+        const serverView = this.transformWorld2View(new Vector(centerX, centerY));
+        ctx.save();
+        ctx.strokeStyle = "#ef4444";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(localView.x, localView.y);
+        ctx.lineTo(serverView.x, serverView.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+      const badgeLabel =
+        viewMode === "local"
+          ? `本地 ${list.length}`
+          : viewMode === "server"
+            ? `服务器 ${list.length}`
+            : `冲突 ${list.length}`;
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const badgeWidth = ctx.measureText(badgeLabel).width + 12;
+      const badgeWorldLocation =
+        viewMode === "server"
+          ? new Vector(serverRect.location.x, serverRect.location.y)
+          : new Vector(localRect.location.x, localRect.location.y);
+      const badgeView = this.transformWorld2View(badgeWorldLocation);
+      ctx.fillStyle = viewMode === "server" ? "#d97706" : viewMode === "local" ? "#2563eb" : "#ef4444";
+      ctx.fillRect(badgeView.x, badgeView.y, badgeWidth, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(badgeLabel, badgeView.x + 6, badgeView.y + 9);
+      ctx.restore();
+      badgeRects.push({ key: list[0].key, x: badgeView.x, y: badgeView.y, width: badgeWidth, height: 18 });
+    }
+    this.project.collaboration.setConflictBadgeRects(badgeRects);
   }
 
   // 渲染一切实体相关的要素

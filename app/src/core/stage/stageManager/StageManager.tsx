@@ -726,9 +726,17 @@ export class StageManager {
     const filteredEntities = selectedEntities.filter((entity) => {
       return (
         !this.project.sectionMethods.isObjectBeLockedBySection(entity) &&
-        !(entity instanceof ImageNode && entity.isBackground)
+        !(entity instanceof ImageNode && entity.isBackground) &&
+        this.project.collaboration.getLockForObject(String(entity.uuid)) === null
       );
     });
+    const lockedEntity = selectedEntities.find(
+      (entity) => this.project.collaboration.getLockForObject(String(entity.uuid)) !== null,
+    );
+    if (lockedEntity) {
+      const lock = this.project.collaboration.getLockForObject(String(lockedEntity.uuid))!;
+      toast.message(`${lock.name || lock.userId} 正在编辑所选元素，无法删除`);
+    }
 
     for (const entity of filteredEntities) {
       if (entity instanceof PenStroke) {
@@ -762,6 +770,9 @@ export class StageManager {
         // 检查连线是否连接了锁定的 section 内的物体
         if (this.project.sectionMethods.isObjectBeLockedBySection(association)) {
           continue; // 连接了锁定 section 内物体的连线不参与删除
+        }
+        if (this.project.collaboration.getLockForObject(String(association.uuid)) !== null) {
+          continue;
         }
 
         this.deleteAssociation(association);

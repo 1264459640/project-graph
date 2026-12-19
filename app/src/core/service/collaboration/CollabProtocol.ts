@@ -96,6 +96,98 @@ export type ChatMessage = {
 
 export type Viewport = { x: number; y: number; scale: number };
 
+export type ElementLock = {
+  objectId: string;
+  roomId: string;
+  sessionId: string;
+  userId: string;
+  name: string;
+  color: string;
+  acquiredAt: number;
+  expiresAt: number;
+};
+
+export type LockHolder = {
+  sessionId: string;
+  userId: string;
+  name: string;
+  color: string;
+  expiresAt: number;
+};
+
+export type LockDenied = {
+  objectId: string;
+  holder: LockHolder;
+};
+
+export type MergeConflictKind = "modified" | "local-deleted" | "server-deleted" | "both-added" | "order" | "locked";
+
+export type MergeConflict = {
+  key: string;
+  entityId: string | null;
+  entityType: string | null;
+  path: string;
+  kind: MergeConflictKind;
+  baseValue: unknown;
+  localValue: unknown;
+  serverValue: unknown;
+  winner?: "local" | "server";
+  reason?: "owner" | "first-come" | "minimal" | "locked";
+};
+
+export type ReconcilePayload = {
+  baseVersion: number;
+  base: StageMapDoc;
+  local: StageMapDoc;
+  opId?: string;
+  sessionId?: string | null;
+  baseTags?: string[];
+  localTags?: string[];
+  baseReferences?: { sections: Record<string, string[]>; files: string[] };
+  localReferences?: { sections: Record<string, string[]>; files: string[] };
+};
+
+export type ReconcileResponse = {
+  ok: true;
+  version: number;
+  stage: StageMapDoc;
+  tags: string[];
+  references: { sections: Record<string, string[]>; files: string[] };
+  conflicts: MergeConflict[];
+  appliedLocalPaths: string[];
+  delta?: unknown;
+  changed: boolean;
+};
+
+export type ConflictDecision = {
+  key: string;
+  entityId?: string | null;
+  path?: string;
+  choice: "local" | "server";
+  value?: unknown;
+  delete?: boolean;
+};
+
+export type ResolveConflictsResponse =
+  | {
+      ok: true;
+      version: number;
+      stage: StageMapDoc;
+      tags: string[];
+      references: { sections: Record<string, string[]>; files: string[] };
+      delta?: unknown;
+      changed: boolean;
+    }
+  | {
+      ok: false;
+      reason: "stale";
+      version: number;
+      stage: StageMapDoc;
+      tags: string[];
+      references: { sections: Record<string, string[]>; files: string[] };
+    }
+  | { ok: false; reason: "locked"; message: string; locks: LockDenied[] };
+
 export type ClientToServerMessage =
   | { type: "auth"; token: string }
   | { type: "join"; roomId: string }
@@ -105,6 +197,9 @@ export type ClientToServerMessage =
   | { type: "viewport"; x: number; y: number; scale: number }
   | { type: "chat"; text: string }
   | { type: "view_invite"; targetSessionId?: string | null }
+  | { type: "lock_acquire"; objectIds: string[]; requestId: string }
+  | { type: "lock_renew"; objectIds: string[] }
+  | { type: "lock_release"; objectIds: string[] }
   | { type: "ping" };
 
 export type ServerToClientMessage =
@@ -121,6 +216,7 @@ export type ServerToClientMessage =
       room?: RoomSummary;
       editRequests?: EditRequest[];
       chatHistory?: ChatMessage[];
+      locks?: ElementLock[];
     }
   | { type: "op"; version: number; delta: unknown; from: string; opId: string }
   | {
@@ -128,9 +224,11 @@ export type ServerToClientMessage =
       baseVersion: number;
       serverVersion: number;
       reason: string;
+      reasonKind?: "conflict" | "locked" | "rejected";
       stage?: StageMapDoc;
       tags?: string[];
       references?: { sections: Record<string, string[]>; files: string[] };
+      locks?: LockDenied[];
     }
   | { type: "presence"; event: "join" | "leave"; presence: CollabPresence }
   | { type: "cursor"; sessionId: string; x: number | null; y: number | null }
@@ -138,6 +236,8 @@ export type ServerToClientMessage =
   | { type: "viewport"; sessionId: string; x: number; y: number; scale: number }
   | { type: "chat"; message: ChatMessage }
   | { type: "view_invite"; sessionId: string; targetSessionId?: string | null }
+  | { type: "lock_result"; requestId: string; granted: string[]; denied: LockDenied[] }
+  | { type: "lock_changed"; locks: ElementLock[] }
   | { type: "member_update"; member: CollabMember }
   | { type: "edit_request"; request: EditRequest }
   | { type: "room_update"; room: RoomSummary }

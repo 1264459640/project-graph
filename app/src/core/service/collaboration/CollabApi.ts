@@ -12,6 +12,10 @@ import type {
   RoomSettingsInput,
   RoomSummary,
   UploadProgressSnapshot,
+  ConflictDecision,
+  ReconcilePayload,
+  ReconcileResponse,
+  ResolveConflictsResponse,
 } from "./CollabProtocol";
 import { resolveCollabHttpBase } from "./CollabTransport";
 
@@ -83,6 +87,33 @@ export async function updateCollabRoom(token: string, roomId: string, patch: Roo
     method: "PATCH",
     body: JSON.stringify(patch),
   })) as RoomDetails;
+}
+
+export async function reconcileCollabRoom(
+  token: string,
+  roomId: string,
+  payload: ReconcilePayload,
+): Promise<ReconcileResponse> {
+  return (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}/reconcile`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })) as ReconcileResponse;
+}
+
+export async function resolveCollabConflicts(
+  token: string,
+  roomId: string,
+  payload: {
+    expectedVersion: number;
+    decisions: ConflictDecision[];
+    sessionId?: string | null;
+    opId?: string;
+  },
+): Promise<ResolveConflictsResponse> {
+  return (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}/conflicts/resolve`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })) as ResolveConflictsResponse;
 }
 
 export async function createCollabEditRequest(token: string, roomId: string, message: string): Promise<EditRequest> {

@@ -97,7 +97,8 @@ export class EntityMoveManager {
    * @returns 如果实体可以移动返回 true，否则返回 false
    */
   private canMoveEntity(entity: Entity): boolean {
-    return entity.nearestLockedAncestorSection === null;
+    if (entity.nearestLockedAncestorSection !== null) return false;
+    return this.project.collaboration.getLockForObject(String(entity.uuid)) === null;
   }
 
   /**
