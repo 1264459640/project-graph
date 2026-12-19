@@ -350,6 +350,16 @@ export class CollaborationService implements Service {
     }
   }
 
+  private defaultRoomTitle(): string {
+    const uri = this.project.uri;
+    if (uri.scheme === "file") {
+      const name = uri.path.split("/").pop() ?? "";
+      return name.replace(/\.prg$/i, "") || "未命名画布";
+    }
+    if (uri.scheme === "collab") return this.room?.title || "未命名画布";
+    return "未命名画布";
+  }
+
   async createRoom(options: RoomSettingsInput = {}): Promise<{ roomId: string; inviteCode: string; roomCode: string }> {
     const session = await UserState.getSession();
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
@@ -360,7 +370,7 @@ export class CollaborationService implements Service {
       stage,
       tags: this.project.tags,
       references: this.project.references,
-      title: options.title,
+      title: options.title?.trim() || this.defaultRoomTitle(),
       description: options.description,
       roomCode: options.roomCode || undefined,
       listed: options.listed,

@@ -338,8 +338,17 @@ function JoinPanel({ project }: { project: Project }) {
   );
 }
 
+function defaultCanvasTitle(project: Project): string {
+  const uri = project.uri;
+  if (uri.scheme === "file") {
+    const name = uri.path.split("/").pop() ?? "";
+    return name.replace(/\.prg$/i, "") || "未命名画布";
+  }
+  return "未命名画布";
+}
+
 function CreatePanel({ project }: { project: Project }) {
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(() => defaultCanvasTitle(project));
   const [roomCode, setRoomCode] = useState("");
   const [listed, setListed] = useState(false);
   const [inviteRequired, setInviteRequired] = useState(true);
@@ -352,7 +361,7 @@ function CreatePanel({ project }: { project: Project }) {
     setBusy(true);
     try {
       await project.collaboration.createRoom({
-        title: title.trim() || "未命名画布",
+        title: title.trim() || defaultCanvasTitle(project),
         roomCode: roomCode.trim() || undefined,
         listed,
         inviteRequired,
@@ -371,9 +380,12 @@ function CreatePanel({ project }: { project: Project }) {
     <section className="space-y-2">
       <h3 className="flex items-center gap-1 text-sm font-semibold">
         <Plus className="size-4" />
-        创建协作画布
+        创建协作房间
       </h3>
-      <Input placeholder="画布标题" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <p className="text-muted-foreground text-xs">
+        将当前打开的画布上传到服务器并创建房间，其他人加入后即可一起协作。
+      </p>
+      <Input placeholder="房间名称（默认当前画布名）" value={title} onChange={(e) => setTitle(e.target.value)} />
       <Input
         placeholder="房间号（留空自动生成，3-32 位字母数字）"
         value={roomCode}
@@ -418,7 +430,7 @@ function CreatePanel({ project }: { project: Project }) {
       </div>
       <Button className="w-full" disabled={busy} onClick={() => void handleCreate()}>
         <Plus />
-        创建并开始协作
+        上传当前画布并创建房间
       </Button>
     </section>
   );
@@ -863,7 +875,7 @@ export default function CollaborationWindow() {
               variant={mode === "create" ? "default" : "outline"}
               onClick={() => setMode("create")}
             >
-              创建画布
+              创建房间
             </Button>
           </div>
           {mode === "join" ? <JoinPanel project={project} /> : <CreatePanel project={project} />}
