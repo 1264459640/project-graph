@@ -30,10 +30,14 @@ describe("account service configuration", () => {
 
   it("rejects an invalid configured service without crashing module loading", async () => {
     vi.stubEnv("LR_API_BASE_URL", "invalid-url");
-    const { authClient } = await import("./AuthClient");
+    const { authClient, createAuthClientFor } = await import("./AuthClient");
     const { FeatureFlags } = await import("./FeatureFlags");
     expect(authClient).toBeNull();
-    expect(FeatureFlags.USER).toBe(false);
-    expect(createClient).not.toHaveBeenCalled();
+    expect(createAuthClientFor("invalid-url")).toBeNull();
+    expect(createAuthClientFor("http://192.168.1.10:3010")).not.toBeNull();
+    expect(createClient).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: "http://192.168.1.10:3010/api/auth" }),
+    );
+    expect(FeatureFlags.USER).toBe(true);
   });
 });
