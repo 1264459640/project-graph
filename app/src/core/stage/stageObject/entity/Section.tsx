@@ -172,7 +172,8 @@ export class Section extends ConnectableEntity {
       };
       this.children.forEach(collect);
       // 只包含端点全部在框内的包围线；跨分组连线不能反过来撑大两边的框。
-      for (const edge of this.project.stageManager.getAssociations()) {
+      // 反序列化构造 Section 时 stageManager 服务可能尚未加载，需容错
+      for (const edge of this.project.stageManager?.getAssociations() ?? []) {
         if (
           edge instanceof MultiTargetUndirectedEdge &&
           edge.renderType !== "line" &&
