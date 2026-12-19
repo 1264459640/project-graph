@@ -11,11 +11,15 @@ import {
   getCollabUploadProgress,
   joinCollabRoom,
   listCollabAttachments,
+  reconcileCollabRoom,
+  resolveCollabConflicts,
   resolveCollabEditRequest,
   setCollabMemberRole,
   updateCollabRoom,
   uploadCollabAttachment,
 } from "./CollabApi";
+import { CollabCheckpointStore } from "./CollabCheckpointStore";
+import { resolveCollabHttpBase } from "./CollabTransport";
 import type {
   ChatMessage,
   CollabMember,
@@ -23,7 +27,9 @@ import type {
   CollabRole,
   CreateRoomResponse,
   EditRequest,
+  ElementLock,
   JoinRoomParams,
+  MergeConflict,
   RoomSettingsInput,
   RoomSummary,
   ServerToClientMessage,
@@ -38,8 +44,27 @@ import {
   stageMapToArray,
   type StageMapDoc,
 } from "./stageMap";
+import {
+  changedStagePaths,
+  deepEqual,
+  diffStageMapsAsConflicts,
+  mergeStageMaps,
+  objectIdsFromPaths,
+  setConflictLocalValue,
+  setPathValue,
+} from "./stageMerge";
 
 export type CollaborationStatus = "idle" | "connecting" | "synced" | "disconnected" | "error";
+
+export type ConflictViewMode = "overlay" | "local" | "server";
+
+export type ConflictBadgeRect = {
+  key: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
 
 export type CreateRoomProgress = {
   progress: number;
@@ -63,6 +88,8 @@ export type CollabStateSnapshot = {
   sessionId: string | null;
   room: RoomSummary | null;
   editRequests: EditRequest[];
+  conflicts: MergeConflict[];
+  locks: ElementLock[];
 };
 
 export type RemoteCursor = {
@@ -114,6 +141,35 @@ export class CollaborationService implements Service {
   private status: CollaborationStatus = "idle";
   private inFlightOpId: string | null = null;
   private dirty = false;
+  private conflicts: MergeConflict[] = [];
+  private conflictViewMode: ConflictViewMode = "overlay";
+  private conflictBadgeRects: ConflictBadgeRect[] = [];
+  private locks: ElementLock[] = [];
+  private lockRenewTimer: ReturnType<typeof setInterval> | null = null;
+  private lastLockedSelection: string[] = [];
+  private lockRequestSeq = 0;
+  private pendingLockRequests = new Map<string, string[]>();
+  private baseTags: string[] = [];
+  private baseReferences: Project["references"] = { sections: {}, files: [] };
+  private reconciling = false;
+  private lockInterval: ReturnType<typeof setInterval> | null = null;
+  private readonly handleWindowBlur = () => {
+    if (this.isActive) this.persistCheckpoint();
+    this.releaseSelectionLocks();
+  };
+  private readonly handleVisibilityChange = () => {
+    if (document.visibilityState === "hidden") {
+      if (this.isActive) this.persistCheckpoint();
+      this.releaseSelectionLocks();
+    }
+  };
+  private readonly handlePageHide = () => {
+    if (this.isActive) this.persistCheckpoint();
+    this.releaseSelectionLocks();
+  };
+  private readonly handlePointerUp = () => {
+    this.syncSelectionLocks();
+  };
   private userId: string | null = null;
   private sessionId: string | null = null;
   private room: RoomSummary | null = null;
@@ -144,6 +200,11 @@ export class CollaborationService implements Service {
     });
     this.project.canvas.element.addEventListener("pointermove", this.handlePointerMove);
     this.project.canvas.element.addEventListener("pointerleave", this.handlePointerLeave);
+    this.project.canvas.element.addEventListener("pointerdown", this.handlePointerDown, true);
+    this.project.canvas.element.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("blur", this.handleWindowBlur);
+    window.addEventListener("pagehide", this.handlePageHide);
+    document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
 
   get isActive() {
@@ -219,6 +280,123 @@ export class CollaborationService implements Service {
     return this.room;
   }
 
+  getConflicts(): MergeConflict[] {
+    return [...this.conflicts];
+  }
+
+  getConflictViewMode(): ConflictViewMode {
+    return this.conflictViewMode;
+  }
+
+  setConflictViewMode(mode: ConflictViewMode) {
+    if (this.conflictViewMode === mode) return;
+    this.conflictViewMode = mode;
+    this.project.emit("collab-conflict-mode", mode);
+    this.project.loop();
+  }
+
+  setConflictBadgeRects(rects: ConflictBadgeRect[]) {
+    this.conflictBadgeRects = rects;
+  }
+
+  private readonly handlePointerDown = (event: PointerEvent) => {
+    if (!this.isActive || this.conflictBadgeRects.length === 0) return;
+    const viewLocation = this.project.canvas.clientToView(event.clientX, event.clientY);
+    const hit = this.conflictBadgeRects.find(
+      (rect) =>
+        viewLocation.x >= rect.x &&
+        viewLocation.x <= rect.x + rect.width &&
+        viewLocation.y >= rect.y &&
+        viewLocation.y <= rect.y + rect.height,
+    );
+    if (!hit) return;
+    const conflict = this.conflicts.find((item) => item.key === hit.key) ?? this.conflicts[0];
+    if (!conflict) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.project.emit("collab-conflict-focus", conflict);
+  };
+
+  getLocks(): ElementLock[] {
+    return [...this.locks];
+  }
+
+  getLockForObject(objectId: string): ElementLock | null {
+    return this.locks.find((lock) => lock.objectId === objectId && lock.sessionId !== this.sessionId) ?? null;
+  }
+
+  hasUnresolvedConflicts() {
+    return this.conflicts.length > 0;
+  }
+
+  getBoundRoom() {
+    return this.project.metadata.collab ?? null;
+  }
+
+  private emitConflicts() {
+    this.project.emit("collab-conflicts", this.getConflicts());
+    this.emitState();
+  }
+
+  private emitLocks() {
+    this.project.emit("collab-locks", this.getLocks());
+    this.project.loop();
+  }
+
+  private persistCheckpoint() {
+    if (!this.roomId || !this.userId) return;
+    const serverBase = resolveCollabHttpBase();
+    void CollabCheckpointStore.save(this.userId, serverBase, this.roomId, {
+      baseVersion: this.version,
+      baseMap: cloneStageMap(this.ackMap),
+      localMap: cloneStageMap(this.snapshotMap()),
+      conflicts: this.getConflicts(),
+      baseTags: [...this.baseTags],
+      baseReferences: structuredClone(this.baseReferences),
+      updatedAt: Date.now(),
+    }).catch((error) => {
+      toast.error(`保存协作检查点失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
+  private async bindRoomMetadata(roomId: string, roomCode?: string) {
+    const existing = this.project.metadata.collab;
+    if (existing && existing.roomId === roomId) {
+      this.project.metadata.collab = { ...existing, roomCode: roomCode ?? existing.roomCode };
+    } else {
+      this.project.metadata.collab = {
+        roomId,
+        roomCode,
+        serverBase: resolveCollabHttpBase(),
+        boundAt: Date.now(),
+      };
+    }
+  }
+
+  private ensureConflictsVisible() {
+    if (this.conflicts.length === 0) return;
+    const first = this.conflicts[0];
+    this.project.emit("collab-conflict-focus", first);
+    void import("@/sub/CollaborationWindow")
+      .then(({ default: CollaborationWindow }) => CollaborationWindow.open())
+      .catch((error) => {
+        toast.error(`打开冲突面板失败：${error instanceof Error ? error.message : String(error)}`);
+      });
+  }
+
+  private viewCanvasProps(conflicts: MergeConflict[] = this.conflicts) {
+    let tags = [...this.baseTags];
+    let references = structuredClone(this.baseReferences);
+    for (const conflict of conflicts) {
+      if (conflict.path === "tags" && Array.isArray(conflict.localValue)) {
+        tags = conflict.localValue.filter((item): item is string => typeof item === "string");
+      } else if (conflict.path === "references" && conflict.localValue && typeof conflict.localValue === "object") {
+        references = structuredClone(conflict.localValue) as Project["references"];
+      }
+    }
+    return { tags, references };
+  }
+
   openCursorChat() {
     if (!this.isActive || !this.transport.connected || this.cursorChatInput) return;
     const location = this.lastLocalCursor ?? this.project.renderer.transformView2World(new Vector(0, 0));
@@ -267,6 +445,8 @@ export class CollaborationService implements Service {
       sessionId: this.sessionId,
       room: this.room,
       editRequests: [...this.editRequests],
+      conflicts: this.getConflicts(),
+      locks: this.getLocks(),
     };
   }
 
@@ -280,6 +460,22 @@ export class CollaborationService implements Service {
     this.editRequests = [];
     this.room = null;
     this.lastSentViewport = null;
+    this.conflicts = [];
+    this.locks = [];
+    this.lastLockedSelection = [];
+    this.pendingLockRequests.clear();
+    this.stopLockRenewal();
+  }
+
+  private stopLockRenewal() {
+    if (this.lockRenewTimer) {
+      clearInterval(this.lockRenewTimer);
+      this.lockRenewTimer = null;
+    }
+    if (this.lockInterval) {
+      clearInterval(this.lockInterval);
+      this.lockInterval = null;
+    }
   }
 
   private emitState() {
@@ -357,19 +553,73 @@ export class CollaborationService implements Service {
     this.project.loop();
   }
 
-  private applyStageMap(doc: StageMapDoc, tags?: string[], references?: Project["references"]) {
+  private applyStageMap(doc: StageMapDoc, tags?: string[], references?: Project["references"], updateAck = true) {
+    const selected = new Set(this.project.stageManager.getSelectedStageObjects().map((object) => String(object.uuid)));
     this.applyingRemote = true;
     try {
       const array = stageMapToArray(doc);
       this.project.stage = deserialize(structuredClone(array), this.project);
+      if (selected.size > 0) {
+        for (const object of this.project.stageManager.getStageObjects()) {
+          if (selected.has(String(object.uuid))) object.isSelected = true;
+        }
+      }
       if (tags) this.project.tags = tags;
       if (references) this.project.references = references;
       this.project.stageManager.updateReferences();
       this.project.historyManager.clearHistory();
-      this.ackMap = cloneStageMap(doc);
+      if (updateAck) this.ackMap = cloneStageMap(doc);
+      this.project.loop();
     } finally {
       this.applyingRemote = false;
     }
+  }
+
+  private withoutConflictFields(doc: StageMapDoc): StageMapDoc {
+    const clean = cloneStageMap(doc);
+    for (const conflict of this.conflicts) {
+      const path = conflict.path;
+      if (path === "tags" || path === "references") continue;
+      if (path === "order") {
+        clean.order = [...this.ackMap.order];
+        continue;
+      }
+      const docPath = path.startsWith("objects/") ? path : `objects/${path}`;
+      if (conflict.serverValue === undefined) {
+        setPathValue(clean, docPath, undefined, true);
+      } else {
+        setPathValue(clean, docPath, conflict.serverValue);
+      }
+    }
+    return clean;
+  }
+
+  private handleServerMerge(nextServer: StageMapDoc, version: number) {
+    if (this.reconciling) return;
+    const base = this.ackMap;
+    const working = this.snapshotMap();
+    const blocked = new Set(
+      this.locks.filter((lock) => lock.sessionId !== this.sessionId).map((lock) => lock.objectId),
+    );
+    const result = mergeStageMaps(base, working, nextServer, { blockedObjectIds: blocked });
+    const view = cloneStageMap(result.merged);
+    for (const conflict of result.conflicts) setConflictLocalValue(view, conflict);
+    this.conflicts = result.conflicts;
+    this.ackMap = cloneStageMap(nextServer);
+    this.version = version;
+    this.applyStageMap(view, undefined, undefined, false);
+    void this.downloadAttachments(this.attachmentIdsInStage(nextServer)).catch((error) => {
+      toast.error(`同步附件失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+    this.setStatus("synced");
+    this.emitConflicts();
+    if (this.conflicts.length > 0) {
+      this.ensureConflictsVisible();
+      toast.message(`发现 ${this.conflicts.length} 项冲突，请在冲突面板处理`);
+    }
+    this.dirty = changedStagePaths(this.ackMap, result.merged).length > 0;
+    this.persistCheckpoint();
+    this.flushIfDirty();
   }
 
   private defaultRoomTitle(): string {
@@ -458,6 +708,8 @@ export class CollaborationService implements Service {
       this.inviteCode = created.inviteCode;
       this.version = created.version;
       this.ackMap = cloneStageMap(created.stage);
+      this.baseTags = [...this.project.tags];
+      this.baseReferences = structuredClone(this.project.references);
       this.members = created.members;
       this.role = created.members.find((m) => m.userId === session.user.id)?.role ?? "owner";
       this.userId = session.user.id;
@@ -480,6 +732,8 @@ export class CollaborationService implements Service {
       };
       this.editRequests = created.editRequests ?? [];
       this.chats = [];
+      await this.bindRoomMetadata(created.roomId, created.roomCode);
+      this.persistCheckpoint();
       this.emitState();
       this.emitChats();
 
@@ -537,7 +791,11 @@ export class CollaborationService implements Service {
     };
     this.editRequests = joined.editRequests ?? [];
     this.chats = [];
+    this.baseTags = [...joined.tags];
+    this.baseReferences = structuredClone(joined.references);
     this.applyStageMap(joined.stage, joined.tags, joined.references);
+    await this.bindRoomMetadata(joined.roomId, joined.roomCode);
+    this.persistCheckpoint();
     const attachments = await listCollabAttachments(session.token, joined.roomId);
     await this.downloadAttachments([
       ...this.attachmentIdsInStage(joined.stage),
@@ -562,13 +820,20 @@ export class CollaborationService implements Service {
             return;
           }
           if (msg.type === "joined" && !settled) {
+            if (!this.reconciling) {
+              if (this.version > 0 && this.version !== msg.version) {
+                this.handleServerMerge(msg.stage, msg.version);
+              } else {
+                this.ackMap = cloneStageMap(msg.stage);
+              }
+            }
             this.version = msg.version;
-            this.ackMap = cloneStageMap(msg.stage);
             this.members = msg.members;
             this.presences = msg.presences ?? [];
             this.role = msg.you.role;
             this.sessionId = msg.you.sessionId;
             this.userId = msg.you.userId;
+            this.locks = msg.locks ?? [];
             if (msg.room) this.room = msg.room;
             if (msg.editRequests) this.editRequests = msg.editRequests;
             if (msg.chatHistory) {
@@ -577,6 +842,9 @@ export class CollaborationService implements Service {
             }
             this.setStatus("synced");
             this.pushViewportNow();
+            this.emitLocks();
+            this.startLockLoop();
+            this.persistCheckpoint();
             settled = true;
             resolve();
             return;
@@ -614,6 +882,36 @@ export class CollaborationService implements Service {
         break;
       case "reject":
         this.handleReject(msg);
+        break;
+      case "lock_result": {
+        const denied = msg.denied ?? [];
+        if ((msg.granted ?? []).length === 0 && denied.length > 0) {
+          const holder = denied[0].holder;
+          toast.message(`${holder.name || holder.userId} 正在编辑所选元素`);
+          this.locks = [
+            ...this.locks.filter(
+              (lock) =>
+                !denied.some((item) => item.objectId === lock.objectId && item.holder.sessionId === lock.sessionId),
+            ),
+            ...denied.map((item) => ({
+              objectId: item.objectId,
+              roomId: this.roomId ?? "",
+              sessionId: item.holder.sessionId,
+              userId: item.holder.userId,
+              name: item.holder.name,
+              color: item.holder.color,
+              acquiredAt: Date.now(),
+              expiresAt: Date.now() + 20_000,
+            })),
+          ];
+          this.emitLocks();
+        }
+        if (msg.requestId) this.pendingLockRequests.delete(msg.requestId);
+        break;
+      }
+      case "lock_changed":
+        this.locks = msg.locks ?? [];
+        this.emitLocks();
         break;
       case "presence":
         if (msg.event === "leave") {
@@ -866,6 +1164,7 @@ export class CollaborationService implements Service {
         this.ackMap = patchStageMap(this.ackMap, msg.delta);
         this.version = msg.version;
         this.setStatus("synced");
+        this.persistCheckpoint();
         this.flushIfDirty();
       } catch (e) {
         console.error("[collab] confirm own op failed", e);
@@ -876,21 +1175,15 @@ export class CollaborationService implements Service {
       }
       return;
     }
+    if (msg.version <= this.version) return;
 
     try {
-      // 远程 op（含同账号其他设备）：基于 ackMap 应用，覆盖本地未确认编辑
       if (this.inFlightOpId) {
         this.inFlightOpId = null;
         this.dirty = true;
       }
       const next = patchStageMap(this.ackMap, msg.delta);
-      this.applyStageMap(next);
-      void this.downloadAttachments(this.attachmentIdsInStage(next)).catch((error) => {
-        toast.error(`同步附件失败：${error instanceof Error ? error.message : String(error)}`);
-      });
-      this.version = msg.version;
-      this.setStatus("synced");
-      this.flushIfDirty();
+      this.handleServerMerge(next, msg.version);
     } catch (e) {
       toast.error("应用远程编辑失败，请重新加入房间");
       console.error("[collab] apply remote op failed", msg, e);
@@ -899,16 +1192,308 @@ export class CollaborationService implements Service {
 
   private handleReject(msg: Extract<ServerToClientMessage, { type: "reject" }>) {
     this.inFlightOpId = null;
-    this.dirty = false;
-    if (msg.stage) {
-      this.applyStageMap(msg.stage, msg.tags, msg.references);
-      this.version = msg.serverVersion;
+    if (msg.reasonKind === "locked") {
+      this.locks = [
+        ...this.locks.filter((lock) => !(msg.locks ?? []).some((item) => item.objectId === lock.objectId)),
+        ...(msg.locks ?? []).map((item) => ({
+          objectId: item.objectId,
+          roomId: this.roomId ?? "",
+          sessionId: item.holder.sessionId,
+          userId: item.holder.userId,
+          name: item.holder.name,
+          color: item.holder.color,
+          acquiredAt: Date.now(),
+          expiresAt: item.holder.expiresAt,
+        })),
+      ];
+      this.emitLocks();
+      const holder = msg.locks?.[0]?.holder;
+      toast.error(holder ? `元素正被 ${holder.name || holder.userId} 编辑，已恢复该元素的服务器版本` : msg.reason);
+      const lockedIds = new Set((msg.locks ?? []).map((item) => item.objectId));
+      const view = this.snapshotMap();
+      for (const objectId of lockedIds) {
+        if (objectId in this.ackMap.objects) view.objects[objectId] = structuredClone(this.ackMap.objects[objectId]);
+        else delete view.objects[objectId];
+      }
+      this.applyStageMap(view, undefined, undefined, false);
+      this.emitConflicts();
+      this.dirty = changedStagePaths(this.ackMap, view).length > 0;
       this.setStatus("synced");
-      toast.message("与服务器状态冲突，已同步为最新版本");
-    } else {
+      this.persistCheckpoint();
+      if (this.dirty) this.flushIfDirty();
+      return;
+    }
+    if (msg.reasonKind === "rejected" || (!msg.stage && msg.reasonKind !== "conflict")) {
+      this.dirty = false;
       this.setStatus("error");
       toast.error(`操作被拒绝：${msg.reason}`);
+      return;
     }
+    this.dirty = true;
+    this.setStatus("synced");
+    void this.performReconcile();
+  }
+
+  private async performReconcile() {
+    if (!this.roomId || !this.sessionToken || this.reconciling) return;
+    this.reconciling = true;
+    try {
+      await prepareCollabServerBase();
+      const localMap = this.snapshotMap();
+      const result = await reconcileCollabRoom(this.sessionToken, this.roomId, {
+        baseVersion: this.version,
+        base: cloneStageMap(this.ackMap),
+        local: localMap,
+        sessionId: this.sessionId,
+        baseTags: [...this.baseTags],
+        localTags: [...this.project.tags],
+        baseReferences: structuredClone(this.baseReferences),
+        localReferences: structuredClone(this.project.references),
+      });
+      this.ackMap = cloneStageMap(result.stage);
+      this.version = result.version;
+      this.baseTags = [...result.tags];
+      this.baseReferences = structuredClone(result.references);
+      this.conflicts = result.conflicts;
+      const view = cloneStageMap(result.stage);
+      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+      const props = this.viewCanvasProps();
+      this.applyStageMap(view, props.tags, props.references, false);
+      this.dirty = false;
+      this.setStatus("synced");
+      this.emitConflicts();
+      if (this.conflicts.length > 0) {
+        this.ensureConflictsVisible();
+        toast.message(`发现 ${this.conflicts.length} 项冲突，请在冲突面板处理`);
+      }
+      this.persistCheckpoint();
+    } catch (error) {
+      this.setStatus("error");
+      toast.error(`合并冲突失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.reconciling = false;
+    }
+  }
+
+  async resolveConflict(key: string, choice: "local" | "server"): Promise<void> {
+    const conflict = this.conflicts.find((item) => item.key === key);
+    if (!conflict || !this.roomId || !this.sessionToken) return;
+    if (choice === "server") {
+      this.conflicts = this.conflicts.filter((item) => item.key !== key);
+      const view = cloneStageMap(this.ackMap);
+      for (const item of this.conflicts) setConflictLocalValue(view, item);
+      const props = this.viewCanvasProps();
+      this.applyStageMap(view, props.tags, props.references);
+      this.emitConflicts();
+      this.persistCheckpoint();
+      return;
+    }
+    await prepareCollabServerBase();
+    const decision = {
+      key: conflict.key,
+      entityId: conflict.entityId,
+      path: conflict.path,
+      choice: "local" as const,
+      value: conflict.localValue,
+      delete: conflict.kind === "local-deleted" || conflict.localValue === undefined,
+    };
+    const result = await resolveCollabConflicts(this.sessionToken, this.roomId, {
+      expectedVersion: this.version,
+      decisions: [decision],
+      sessionId: this.sessionId,
+    });
+    if (!result.ok) {
+      if (result.reason === "stale") {
+        await this.performReconcile();
+      } else {
+        toast.error(result.message);
+        this.emitLocks();
+      }
+      return;
+    }
+    this.ackMap = cloneStageMap(result.stage);
+    this.version = result.version;
+    this.baseTags = [...result.tags];
+    this.baseReferences = structuredClone(result.references);
+    this.conflicts = this.conflicts.filter((item) => item.key !== key);
+    const view = cloneStageMap(result.stage);
+    for (const item of this.conflicts) setConflictLocalValue(view, item);
+    const props = this.viewCanvasProps();
+    this.applyStageMap(view, props.tags, props.references, false);
+    this.emitConflicts();
+    this.persistCheckpoint();
+    toast.success("已采用我的版本并同步到服务器");
+  }
+
+  async resolveAllConflicts(choice: "local" | "server"): Promise<void> {
+    const keys = this.conflicts.map((item) => item.key);
+    for (const key of keys) {
+      await this.resolveConflict(key, choice);
+    }
+  }
+
+  focusObject(objectId: string) {
+    const target = this.project.stageManager.getStageObjects().find((object) => String(object.uuid) === objectId);
+    if (!target) return;
+    const rect = target.collisionBox.getRectangle();
+    const center = rect.center;
+    this.project.camera.location = new Vector(center.x, center.y);
+    this.project.camera.targetLocationByScale = new Vector(center.x, center.y);
+    this.project.camera.stopImmediately();
+    this.project.stageManager.clearSelectAll();
+    target.isSelected = true;
+    this.project.loop();
+  }
+
+  async reconnectBoundRoom(): Promise<void> {
+    const binding = this.project.metadata.collab;
+    if (!binding) throw new Error("当前工程未绑定协作房间");
+    const session = await UserState.getSession();
+    if (!session?.token) throw new Error("请先登录 Graphif 账号");
+    const serverBase = await prepareCollabServerBase();
+    const joined = await joinCollabRoom(session.token, { roomId: binding.roomId });
+    this.resetRoomRuntimeState();
+    this.roomId = joined.roomId;
+    this.inviteCode = joined.inviteCode;
+    this.version = joined.version;
+    this.members = joined.members;
+    this.role = joined.you.role;
+    this.userId = session.user.id;
+    this.sessionToken = session.token;
+    this.baseTags = [...joined.tags];
+    this.baseReferences = structuredClone(joined.references);
+    this.room = {
+      roomId: joined.roomId,
+      roomCode: joined.roomCode,
+      title: joined.title,
+      description: joined.description,
+      ownerId: joined.ownerId,
+      listed: joined.listed,
+      inviteRequired: joined.inviteRequired,
+      requiresPassword: joined.requiresPassword,
+      defaultRole: joined.defaultRole,
+      editPolicy: joined.editPolicy,
+      version: joined.version,
+      memberCount: joined.members.length,
+      createdAt: joined.createdAt,
+      updatedAt: joined.updatedAt,
+    };
+    this.editRequests = joined.editRequests ?? [];
+    this.chats = [];
+    await this.bindRoomMetadata(joined.roomId, joined.roomCode);
+
+    const checkpoint = await CollabCheckpointStore.load(session.user.id, serverBase, joined.roomId);
+    const localMap = this.snapshotMap();
+    await this.queueAttachmentSync();
+    if (!checkpoint) {
+      this.conflicts = diffStageMapsAsConflicts(localMap, joined.stage);
+      if (!deepEqual(this.project.tags, joined.tags)) {
+        this.conflicts.push({
+          key: "tags",
+          entityId: null,
+          entityType: "tags",
+          path: "tags",
+          kind: "modified",
+          baseValue: undefined,
+          localValue: [...this.project.tags],
+          serverValue: [...joined.tags],
+        });
+      }
+      if (!deepEqual(this.project.references, joined.references)) {
+        this.conflicts.push({
+          key: "references",
+          entityId: null,
+          entityType: "references",
+          path: "references",
+          kind: "modified",
+          baseValue: undefined,
+          localValue: structuredClone(this.project.references),
+          serverValue: structuredClone(joined.references),
+        });
+      }
+      this.ackMap = cloneStageMap(joined.stage);
+      this.version = joined.version;
+      const view = cloneStageMap(joined.stage);
+      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+      const props = this.viewCanvasProps();
+      this.applyStageMap(view, props.tags, props.references, false);
+      this.dirty = false;
+      this.emitConflicts();
+      toast.message("本机没有该房间的同步基准，已进入二方差异模式，请逐项确认");
+    } else if (checkpoint.baseVersion === joined.version) {
+      const baseTags = checkpoint.baseTags ?? joined.tags;
+      const baseReferences = checkpoint.baseReferences ?? joined.references;
+      const tagsChanged = !deepEqual(baseTags, this.project.tags);
+      const referencesChanged = !deepEqual(baseReferences, this.project.references);
+      if (tagsChanged || referencesChanged) {
+        const result = await reconcileCollabRoom(session.token, joined.roomId, {
+          baseVersion: checkpoint.baseVersion,
+          base: checkpoint.baseMap,
+          local: localMap,
+          sessionId: null,
+          baseTags,
+          localTags: [...this.project.tags],
+          baseReferences,
+          localReferences: structuredClone(this.project.references),
+        });
+        this.ackMap = cloneStageMap(result.stage);
+        this.version = result.version;
+        this.baseTags = [...result.tags];
+        this.baseReferences = structuredClone(result.references);
+        this.conflicts = result.conflicts;
+        const view = cloneStageMap(result.stage);
+        for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+        const props = this.viewCanvasProps();
+        this.applyStageMap(view, props.tags, props.references, false);
+        this.dirty = false;
+        this.emitConflicts();
+        if (this.conflicts.length > 0) {
+          toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
+        }
+      } else {
+        this.ackMap = cloneStageMap(joined.stage);
+        this.version = joined.version;
+        this.conflicts = checkpoint.conflicts ?? [];
+        this.dirty = changedStagePaths(this.ackMap, localMap).length > 0;
+        this.emitConflicts();
+      }
+    } else {
+      const result = await reconcileCollabRoom(session.token, joined.roomId, {
+        baseVersion: checkpoint.baseVersion,
+        base: checkpoint.baseMap,
+        local: localMap,
+        sessionId: null,
+        baseTags: checkpoint.baseTags ?? joined.tags,
+        localTags: [...this.project.tags],
+        baseReferences: checkpoint.baseReferences ?? joined.references,
+        localReferences: structuredClone(this.project.references),
+      });
+      this.ackMap = cloneStageMap(result.stage);
+      this.version = result.version;
+      this.baseTags = [...result.tags];
+      this.baseReferences = structuredClone(result.references);
+      this.conflicts = result.conflicts;
+      const view = cloneStageMap(result.stage);
+      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+      const props = this.viewCanvasProps();
+      this.applyStageMap(view, props.tags, props.references, false);
+      this.dirty = false;
+      this.emitConflicts();
+      if (this.conflicts.length > 0) {
+        toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
+      }
+    }
+
+    const attachments = await listCollabAttachments(session.token, joined.roomId);
+    await this.downloadAttachments([
+      ...this.attachmentIdsInStage(joined.stage),
+      ...attachments.map((attachment) => attachment.attachmentId),
+    ]);
+    await this.connectWs(session.token, joined.roomId);
+    if (this.dirty) this.flushIfDirty();
+    this.emitState();
+    this.emitChats();
+    this.persistCheckpoint();
   }
 
   private async onLocalCommit() {
@@ -920,6 +1505,27 @@ export class CollaborationService implements Service {
     }
     if (!this.transport.connected) {
       this.setStatus("disconnected");
+      this.persistCheckpoint();
+      return;
+    }
+    this.syncSelectionLocks();
+
+    const working = this.snapshotMap();
+    const touchedIds = objectIdsFromPaths(changedStagePaths(this.ackMap, working));
+    const deniedIds = touchedIds.filter((id) => this.getLockForObject(id));
+    if (deniedIds.length > 0) {
+      const lock = this.getLockForObject(deniedIds[0])!;
+      toast.error(`${lock.name || lock.userId} 正在编辑该元素，已恢复该元素的服务器版本`);
+      const view = cloneStageMap(working);
+      for (const id of deniedIds) {
+        if (id in this.ackMap.objects) view.objects[id] = structuredClone(this.ackMap.objects[id]);
+        else delete view.objects[id];
+      }
+      this.applyStageMap(view, undefined, undefined, false);
+      this.emitConflicts();
+      this.dirty = changedStagePaths(this.ackMap, view).length > 0;
+      this.persistCheckpoint();
+      if (this.dirty) this.flushIfDirty();
       return;
     }
 
@@ -932,6 +1538,43 @@ export class CollaborationService implements Service {
       return;
     }
     this.flushIfDirty();
+    this.persistCheckpoint();
+  }
+
+  private startLockLoop() {
+    this.stopLockRenewal();
+    this.lockInterval = setInterval(() => this.syncSelectionLocks(), 5000);
+    this.syncSelectionLocks();
+  }
+
+  private syncSelectionLocks() {
+    if (!this.isActive || !this.transport.connected || !this.canEdit) {
+      this.releaseSelectionLocks();
+      return;
+    }
+    const selected = this.project.stageManager.getSelectedStageObjects().map((object) => String(object.uuid));
+    const free = selected.filter((id) => {
+      const lock = this.locks.find((item) => item.objectId === id);
+      return !lock || lock.sessionId === this.sessionId;
+    });
+    const removed = this.lastLockedSelection.filter((id) => !free.includes(id));
+    const added = free.filter((id) => !this.lastLockedSelection.includes(id));
+    if (removed.length > 0) this.transport.send({ type: "lock_release", objectIds: removed });
+    if (added.length > 0) {
+      const requestId = `lock-${++this.lockRequestSeq}`;
+      this.pendingLockRequests.set(requestId, added);
+      this.transport.send({ type: "lock_acquire", objectIds: added, requestId });
+    } else if (free.length > 0) {
+      this.transport.send({ type: "lock_renew", objectIds: free });
+    }
+    this.lastLockedSelection = free;
+  }
+
+  private releaseSelectionLocks() {
+    if (this.lastLockedSelection.length > 0 && this.transport.connected) {
+      this.transport.send({ type: "lock_release", objectIds: [...this.lastLockedSelection] });
+    }
+    this.lastLockedSelection = [];
   }
 
   private readonly handlePointerMove = (event: PointerEvent) => {
@@ -999,7 +1642,7 @@ export class CollaborationService implements Service {
 
   private flushIfDirty() {
     if (!this.dirty || this.inFlightOpId || !this.transport.connected || !this.isActive) return;
-    const nextMap = this.snapshotMap();
+    const nextMap = this.withoutConflictFields(this.snapshotMap());
     const delta = diffStageMap(this.ackMap, nextMap);
     if (!delta) {
       this.dirty = false;
@@ -1017,6 +1660,17 @@ export class CollaborationService implements Service {
   }
 
   leave() {
+    const pending =
+      this.isActive &&
+      (this.dirty ||
+        Boolean(this.inFlightOpId) ||
+        this.conflicts.length > 0 ||
+        changedStagePaths(this.ackMap, this.snapshotMap()).length > 0);
+    this.persistCheckpoint();
+    if (pending) {
+      toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
+    }
+    this.releaseSelectionLocks();
     this.stopViewportBroadcast();
     this.transport.disconnect();
     this.resetRoomRuntimeState();
@@ -1037,7 +1691,14 @@ export class CollaborationService implements Service {
     this.sessionToken = null;
     this.syncedAttachments.clear();
     this.ackMap = emptyStageMap();
+    this.baseTags = [];
+    this.baseReferences = { sections: {}, files: [] };
+    this.locks = [];
+    this.conflicts = [];
+    this.conflictBadgeRects = [];
     this.emitChats();
+    this.emitConflicts();
+    this.emitLocks();
     this.setStatus("idle");
   }
 
@@ -1045,5 +1706,10 @@ export class CollaborationService implements Service {
     this.leave();
     this.project.canvas.element.removeEventListener("pointermove", this.handlePointerMove);
     this.project.canvas.element.removeEventListener("pointerleave", this.handlePointerLeave);
+    this.project.canvas.element.removeEventListener("pointerdown", this.handlePointerDown, true);
+    this.project.canvas.element.removeEventListener("pointerup", this.handlePointerUp);
+    window.removeEventListener("blur", this.handleWindowBlur);
+    window.removeEventListener("pagehide", this.handlePageHide);
+    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
   }
 }

@@ -21,6 +21,7 @@ import type {
 } from "@/core/service/collaboration/CollabProtocol";
 import { onLeaveCollaboration } from "@/core/service/GlobalMenu";
 import { UserState } from "@/core/service/UserState";
+import { CollabConflictPanel } from "@/sub/CollabConflictPanel";
 import { createSubWindow } from "@/core/subWindowOpen";
 import { ComponentTab } from "@/core/Tab";
 import { TabWorkspace } from "@/core/TabWorkspace";
@@ -101,6 +102,8 @@ function emptyState(): CollabStateSnapshot {
     sessionId: null,
     room: null,
     editRequests: [],
+    conflicts: [],
+    locks: [],
   };
 }
 
@@ -863,6 +866,8 @@ export default function CollaborationWindow() {
   const [state, setState] = useState<CollabStateSnapshot>(emptyState());
   const [chats, setChats] = useState<ChatMessage[]>([]);
   const [mode, setMode] = useState<"join" | "create">("join");
+  const [, setBindingVersion] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
     if (!project) {
@@ -887,6 +892,20 @@ export default function CollaborationWindow() {
   }
 
   const active = project.collaboration.isActive;
+  const binding = project.collaboration.getBoundRoom();
+  const reconnectBinding = async () => {
+    setReconnecting(true);
+    try {
+      await project.collaboration.reconnectBoundRoom();
+      setState(project.collaboration.getState());
+      setChats(project.collaboration.getChats());
+      toast.success("已重新连接并合并离线修改");
+    } catch (error) {
+      toast.error(`重新连接失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setReconnecting(false);
+    }
+  };
   const serverStatusText = active
     ? state.status === "synced"
       ? "已连接"
@@ -903,6 +922,7 @@ export default function CollaborationWindow() {
           <span className="font-semibold">协作</span>
         </div>
         <Badge variant={statusVariant(state.status)}>{serverStatusText}</Badge>
+        {state.conflicts.length > 0 && <Badge variant="destructive">待处理冲突 {state.conflicts.length}</Badge>}
       </div>
 
       <div className="text-muted-foreground space-y-0.5 text-xs">
@@ -927,6 +947,46 @@ export default function CollaborationWindow() {
           </span>
         </div>
       </div>
+
+      {!active && binding && (
+        <div className="space-y-1.5 rounded-md border border-blue-500/40 bg-blue-500/5 p-2 text-xs">
+          <div className="font-medium">已绑定协作房间</div>
+          <div className="text-muted-foreground">
+            {binding.roomCode ? `房间号 ${binding.roomCode}` : `房间 ${binding.roomId.slice(0, 8)}`}
+          </div>
+          <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              className="h-7 flex-1 text-xs"
+              disabled={reconnecting}
+              onClick={() => void reconnectBinding()}
+            >
+              {reconnecting ? "正在合并..." : "重新连接并合并"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              disabled={reconnecting}
+              onClick={() => {
+                project.metadata.collab = undefined;
+                setBindingVersion((value) => value + 1);
+                toast.success("已解除房间绑定，本地内容不受影响");
+              }}
+            >
+              解除绑定
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {state.conflicts.length > 0 && (
+        <CollabConflictPanel
+          project={project}
+          conflicts={state.conflicts}
+          onResolved={() => setState(project.collaboration.getState())}
+        />
+      )}
 
       {!active ? (
         <>
