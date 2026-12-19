@@ -1,12 +1,14 @@
 #[cfg(debug_assertions)]
 mod cli_desktop_acceptance;
 mod cmd;
+#[cfg(target_os = "windows")]
+mod custom_drag_drop;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop_mcp;
 #[cfg(target_os = "macos")]
 mod macos_resize_cursor;
 mod project_ownership;
 pub mod project_reference_store;
-#[cfg(target_os = "windows")]
-mod custom_drag_drop;
 mod project_runtime_bridge;
 
 pub mod ownership_helper {
@@ -84,6 +86,10 @@ pub fn run() {
             app.manage(project_runtime_bridge::ProjectRuntimeBridgeManager::start(
                 app.handle().clone(),
             )?);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            app.manage(desktop_mcp::DesktopMcpServerManager::start(
+                app.handle().clone(),
+            ));
             #[cfg(debug_assertions)]
             {
                 app.handle().plugin(tauri_plugin_devtools::init())?;
@@ -128,6 +134,12 @@ pub fn run() {
             project_reference_store::load_project_reference_snapshot,
             project_reference_store::save_project_reference_snapshot,
             project_runtime_bridge::respond_project_runtime_bridge,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            desktop_mcp::respond_desktop_mcp_request,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            desktop_mcp::notify_desktop_mcp_frontend_ready,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            desktop_mcp::get_desktop_mcp_status,
             cmd::fs::read_folder_structure,
             cmd::fs::exists,
             cmd::fs::read_folder,
@@ -149,6 +161,15 @@ pub fn run() {
             #[cfg(desktop)]
             cmd::mcp::mcp_stdio_stop,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Arc<desktop_mcp::DesktopMcpServerManager>>()
+                    .shutdown();
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = (app, event);
+        });
 }
