@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog } from "@/components/ui/dialog";
 import { Project, ProjectState } from "@/core/Project";
+import { closeProjectTabWithConfirmation } from "@/core/ProjectClose";
+import { ensureDesktopMcpRuntimeListener, getDesktopMcpStatus } from "@/core/DesktopMcpRuntime";
 import { isResourceTab, Tab } from "@/core/Tab";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { GlobalMenu, onNewDraft } from "@/core/service/GlobalMenu";
@@ -19,7 +21,6 @@ import {
 import {
   activeClickThroughShortcutAtom,
   activeResourceTabAtom,
-  activeTabAtom,
   isClassroomModeAtom,
   isWindowAlwaysOnTopAtom,
   isWindowMaxsizedAtom,
@@ -51,7 +52,6 @@ export default function App() {
   const [_, _setMaximized] = useAtom(isWindowMaxsizedAtom);
 
   const [tabs, setTabs] = useAtom(tabsAtom);
-  const [, setActiveTab] = useAtom(activeTabAtom);
   const [activeResourceTab] = useAtom(activeResourceTabAtom);
   // const [isWide, setIsWide] = useState(false);
   const [telemetryEventSent, setTelemetryEventSent] = useState(false);
@@ -75,6 +75,15 @@ export default function App() {
   // const { t } = useTranslation("app");
 
   useEffect(() => {
+    void ensureDesktopMcpRuntimeListener()
+      .then(async () => {
+        const status = await getDesktopMcpStatus();
+        if (status?.error) toast.error(`桌面端 MCP 服务不可用：${status.error}`);
+      })
+      .catch((error) => {
+        window.dispatchEvent(new ErrorEvent("error", { error }));
+      });
+
     // 设置兼容性提示依赖 Dialog UI，必须在应用挂载后再触发。
     void flushSettingsLoadErrors();
 
@@ -308,22 +317,9 @@ export default function App() {
 
   const closeTab = async (tab: Tab) => {
     if (tab instanceof Project) {
-      if (tab.projectState === ProjectState.Stashed) {
-        toast("文件还没有保存，但已经暂存，在“最近打开的文件”中可恢复文件");
-      } else if (tab.projectState === ProjectState.Unsaved) {
-        // 切换到这个文件
-        setActiveTab(tab);
-        const response = await Dialog.buttons("是否保存更改？", decodeURI(tab.uri.toString()), [
-          { id: "cancel", label: "取消", variant: "ghost" },
-          { id: "discard", label: "不保存", variant: "destructive" },
-          { id: "save", label: "保存" },
-        ]);
-        if (response === "save") {
-          await tab.save();
-        } else if (response === "cancel") {
-          throw new Error("取消操作");
-        }
-      }
+      const outcome = await closeProjectTabWithConfirmation(tab);
+      if (outcome === "cancelled") throw new Error("取消操作");
+      return;
     }
     await TabWorkspace.close(tab.id);
   };
