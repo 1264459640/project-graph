@@ -18,7 +18,14 @@ import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
 import { UrlNode } from "@/core/stage/stageObject/entity/UrlNode";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { TestTab } from "@/core/TestTab";
-import { activeTabAtom, commandPaletteVisibleAtom, isWindowMaxsizedAtom, store, tabsAtom } from "@/state";
+import {
+  activeResourceTabAtom,
+  activeTabAtom,
+  commandPaletteVisibleAtom,
+  isWindowMaxsizedAtom,
+  store,
+  tabsAtom,
+} from "@/state";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { Image as TauriImage } from "@tauri-apps/api/image";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1392,11 +1399,9 @@ export const allKeyBinds: KeyBindItem[] = [
       const result = tabs.filter((t) => t !== tab);
       const activeTabIndex = tabs.indexOf(tab);
       if (result.length > 0) {
-        if (activeTabIndex === tabs.length - 1) {
-          store.set(activeTabAtom, result[activeTabIndex - 1]);
-        } else {
-          store.set(activeTabAtom, result[activeTabIndex]);
-        }
+        const nextTab = activeTabIndex === tabs.length - 1 ? result[activeTabIndex - 1] : result[activeTabIndex];
+        store.set(activeTabAtom, nextTab);
+        if (nextTab instanceof Project) store.set(activeResourceTabAtom, nextTab);
       } else {
         store.set(activeTabAtom, undefined);
       }
