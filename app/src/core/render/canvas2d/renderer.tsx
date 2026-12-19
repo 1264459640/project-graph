@@ -102,12 +102,46 @@ export class Renderer {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   private renderViewElements(_viewRectangle: Rectangle) {
+    this.renderRemoteViewports();
     this.renderRemoteCursors();
     this.project.keyBindHintEngine.update();
     this.project.keyBindHintEngine.render();
     this.renderSpecialKeys();
     this.renderCenterPointer();
     this.renderDebugDetails();
+  }
+
+  private renderRemoteViewports() {
+    if (!this.project.collaboration.isActive) return;
+    const viewports = this.project.collaboration.getRemoteViewports();
+    if (viewports.length === 0) return;
+    const ctx = this.project.canvas.ctx;
+    for (const viewport of viewports) {
+      const scale = viewport.scale > 0 ? viewport.scale : 1;
+      const halfW = this.w / 2 / scale;
+      const halfH = this.h / 2 / scale;
+      const topLeft = this.transformWorld2View(new Vector(viewport.x - halfW, viewport.y - halfH));
+      const bottomRight = this.transformWorld2View(new Vector(viewport.x + halfW, viewport.y + halfH));
+      const x = Math.min(topLeft.x, bottomRight.x);
+      const y = Math.min(topLeft.y, bottomRight.y);
+      const width = Math.abs(bottomRight.x - topLeft.x);
+      const height = Math.abs(bottomRight.y - topLeft.y);
+      const label = `${viewport.name} 的视角`;
+      ctx.save();
+      ctx.strokeStyle = viewport.color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.strokeRect(x, y, width, height);
+      ctx.setLineDash([]);
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const textWidth = ctx.measureText(label).width + 12;
+      ctx.fillStyle = viewport.color;
+      ctx.fillRect(x, y - 22, textWidth, 20);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, x + 6, y - 12);
+      ctx.restore();
+    }
   }
 
   private renderRemoteCursors() {
