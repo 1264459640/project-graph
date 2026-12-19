@@ -11,6 +11,7 @@ import type {
   RoomDetails,
   RoomSettingsInput,
   RoomSummary,
+  UploadProgressSnapshot,
 } from "./CollabProtocol";
 import { resolveCollabHttpBase } from "./CollabTransport";
 
@@ -39,11 +40,23 @@ async function collabFetch(path: string, token: string, init?: RequestInit) {
   return body;
 }
 
-export async function createCollabRoom(token: string, payload: CreateRoomPayload): Promise<CreateRoomResponse> {
+export async function createCollabRoom(
+  token: string,
+  payload: CreateRoomPayload,
+  options?: { progressId?: string },
+): Promise<CreateRoomResponse> {
   return (await collabFetch("/api/collab/rooms", token, {
     method: "POST",
     body: JSON.stringify(payload),
+    headers: options?.progressId ? { "X-Upload-Progress-Id": options.progressId } : undefined,
   })) as CreateRoomResponse;
+}
+
+export async function getCollabUploadProgress(token: string, uploadId: string): Promise<UploadProgressSnapshot | null> {
+  const body = (await collabFetch(`/api/collab/upload-progress/${encodeURIComponent(uploadId)}`, token)) as {
+    progress?: UploadProgressSnapshot | null;
+  };
+  return body.progress ?? null;
 }
 
 export async function joinCollabRoom(token: string, params: JoinRoomParams | string): Promise<JoinRoomResponse> {
