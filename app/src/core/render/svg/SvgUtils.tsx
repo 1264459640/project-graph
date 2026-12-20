@@ -1,7 +1,7 @@
 import { Renderer } from "@/core/render/canvas2d/renderer";
 import { superellipseSvgPath } from "@/utils/superellipse";
 import { Settings } from "@/core/service/Settings";
-import { getTextSize, textToTextArray } from "@/utils/font";
+import { getMultiLineTextSize, getTextSize, textToTextArray } from "@/utils/font";
 import { Color, Vector } from "@graphif/data-structures";
 import { CubicBezierCurve, Rectangle } from "@graphif/shapes";
 import { v4 } from "uuid";
@@ -74,6 +74,32 @@ export namespace SvgUtils {
       >
         {text}
       </text>
+    );
+  }
+
+  /**
+   * 连线标签：在文字下方铺一块与画布背景同色的圆角底板，
+   * 让文字与穿过同一位置的曲线分开，避免"文字压在线上"难以辨认。
+   */
+  export function textFromCenterWithPlate(
+    text: string,
+    location: Vector,
+    fontSize: number,
+    fillColor: Color,
+    plateColor: Color,
+  ) {
+    const textSize = getMultiLineTextSize(text, fontSize, 1.2);
+    const paddingX = fontSize * 0.45;
+    const paddingY = fontSize * 0.18;
+    const plate = new Rectangle(
+      new Vector(location.x - textSize.x / 2 - paddingX, location.y - textSize.y / 2 - paddingY),
+      new Vector(textSize.x + paddingX * 2, textSize.y + paddingY * 2),
+    );
+    return (
+      <>
+        {rectangle(plate, plateColor, Color.Transparent, 0)}
+        {textFromCenterWithStroke(text, location, fontSize, fillColor, plateColor)}
+      </>
     );
   }
 

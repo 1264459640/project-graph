@@ -434,6 +434,7 @@ export const categories = {
       "aiContextWindow",
       "aiShowTokenCount",
       "aiAutoApproveMcpTools",
+      "aiDesktopMcpEnabled",
     ],
   },
 };

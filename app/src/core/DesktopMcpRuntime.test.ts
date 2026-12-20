@@ -166,6 +166,12 @@ const mocks = vi.hoisted(() => {
     }),
     onOpenFile: vi.fn(),
     dialogButtons: vi.fn(),
+    settings: {
+      lineStyle: "bezier",
+      defaultEdgeLineType: "solid",
+      defaultEdgeArrowType: "default",
+      aiDesktopMcpEnabled: true,
+    },
     parseAIRequestHeaders: vi.fn(() => ({})),
     resolveHttpRequestBody: vi.fn(async (body: any) => body),
     findFirstImageInChildren: vi.fn(() => undefined),
@@ -197,6 +203,9 @@ vi.mock("@/core/Tab", () => ({
 }));
 vi.mock("@/core/service/GlobalMenu", () => ({
   onOpenFile: mocks.onOpenFile,
+}));
+vi.mock("@/core/service/Settings", () => ({
+  Settings: mocks.settings,
 }));
 vi.mock("@/core/service/dataGenerateService/generateScreenshot", () => ({
   GenerateScreenshot: {
@@ -1173,6 +1182,38 @@ describe("DesktopMcpRuntime", () => {
     expect(mocks.saveReferences).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects list and call requests while the desktop MCP is disabled in settings", async () => {
+    const fixture = createFixture("draft:disabled", [makeNode("selected", 0, 0, { selected: true })]);
+    activate([fixture.project]);
+    mocks.settings.aiDesktopMcpEnabled = false;
+    try {
+      await desktopMcpRuntimeTestApi.handleDesktopMcpInvocation({
+        kind: "invoke",
+        requestId: "disabled-list",
+        operation: "tools/list",
+        input: {},
+      });
+      expect(findBridgeResponse("disabled-list")).toMatchObject({
+        ok: false,
+        error: { code: "DESKTOP_MCP_DISABLED" },
+      });
+
+      await desktopMcpRuntimeTestApi.handleDesktopMcpInvocation({
+        kind: "invoke",
+        requestId: "disabled-call",
+        operation: "tools/call",
+        toolName: "get_current_project",
+        input: {},
+      });
+      expect(findBridgeResponse("disabled-call")).toMatchObject({
+        ok: false,
+        error: { code: "DESKTOP_MCP_DISABLED" },
+      });
+    } finally {
+      mocks.settings.aiDesktopMcpEnabled = true;
+    }
+  });
+
   it("cancels queued lifecycle requests before they can open or save anything", async () => {
     const fixture = createFixture("draft:lifecycle-queue");
     activate([fixture.project]);
@@ -1201,7 +1242,7 @@ describe("DesktopMcpRuntime", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("get_desktop_mcp_status");
   });
 
-  it("registers one Tauri listener and serves the 51-tool list and tool calls through the event bridge", async () => {
+  it("registers one Tauri listener and serves the 54-tool list and tool calls through the event bridge", async () => {
     mocks.isTauri.mockReturnValue(true);
     const first = ensureDesktopMcpRuntimeListener();
     const second = ensureDesktopMcpRuntimeListener();
@@ -1225,7 +1266,7 @@ describe("DesktopMcpRuntime", () => {
       ok: true,
       value: { tools: expect.any(Array) },
     });
-    expect(findBridgeResponse("list-1").value.tools).toHaveLength(51);
+    expect(findBridgeResponse("list-1").value.tools).toHaveLength(54);
 
     store.set(tabsAtom, []);
     store.set(activeTabAtom, undefined);

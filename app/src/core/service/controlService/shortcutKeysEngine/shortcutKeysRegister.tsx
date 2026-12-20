@@ -197,6 +197,7 @@ import {
   PictureInPicture2,
   Play,
   Plus,
+  Plug,
   Rabbit,
   Radiation,
   Radius,
@@ -3915,6 +3916,16 @@ export const allKeyBinds: KeyBindItem[] = [
     when: whenHasProject,
     onPress: () => {
       AIToolsWindow.open();
+    },
+  },
+  {
+    id: "openMCPSettings",
+    defaultKey: "",
+    icon: Plug,
+    when: whenAlways,
+    onPress: async () => {
+      const { default: MCPSettingsWindow } = await import("@/sub/MCPSettingsWindow");
+      MCPSettingsWindow.open();
     },
   },
   // ===================== Window 菜单 =====================
