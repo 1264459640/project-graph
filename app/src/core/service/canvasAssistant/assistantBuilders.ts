@@ -67,6 +67,8 @@ export interface BuiltMindMapResult {
 }
 
 const DEFAULT_TEXT_COLOR: RGBAColor = [0, 0, 0, 0];
+// alpha 为 0 时渲染器会改用当前主题的描边色，避免深色墨迹落在深色画布上看不见
+const DEFAULT_PEN_COLOR: RGBAColor = [0, 0, 0, 0];
 const DEFAULT_EDGE_COLOR: RGBAColor = [100, 116, 139, 1];
 const DEFAULT_LEVEL_COLORS: RGBAColor[] = [
   [219, 234, 254, 1],
@@ -179,7 +181,7 @@ export function makePenStrokeObject(stroke: AssistantStrokeInput, uuid = crypto.
     details: [],
     uuid,
     segments,
-    color: color(stroke.color ?? [24, 24, 27, 1]),
+    color: color(stroke.color ?? DEFAULT_PEN_COLOR),
   };
 }
 
@@ -206,7 +208,7 @@ export function buildEmojiStrokes(options: BuildEmojiOptions): AssistantStrokeIn
   const [cx, cy] = options.center;
   const size = Math.max(48, options.size ?? 180);
   const radius = size * 0.42;
-  const ink = options.color ?? [24, 24, 27, 1];
+  const ink = options.color ?? DEFAULT_PEN_COLOR;
   const accent = options.accentColor ?? [220, 38, 38, 1];
   const outlineWidth = Math.max(3, size * 0.045);
   const strokeWidth = Math.max(3, size * 0.04);

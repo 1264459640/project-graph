@@ -224,6 +224,15 @@ function parseColorFlag(value: string | undefined): RGBAColor | undefined {
   return [parts[0], parts[1], parts[2], parts.length > 3 ? parts[3] : 1];
 }
 
+function parseCenterFlag(value: string | undefined): [number, number] | undefined {
+  if (!value) return undefined;
+  const parts = value.split(",").map((item) => Number(item.trim()));
+  if (parts.length !== 2 || parts.some((item) => !Number.isFinite(item))) {
+    throw new Error("中心点格式应为 x,y");
+  }
+  return [parts[0], parts[1]];
+}
+
 function computeMindmapAnchor(doc: StageMapDoc, spec: MindMapSpec): [number, number] {
   if (spec.anchor) return spec.anchor;
   const bounds = computeStageBounds(doc);
@@ -293,7 +302,8 @@ async function runInteractiveCommands() {
         "  join          --room <code|invite|id> [--request-edit] [--invite-code <code>] [--password <pwd>]",
         "  state         --room <code|invite|id>",
         "  wait          --room <...> [--other-online] [--require-editor] [--timeout <ms>]",
-        "  draw          --room <...> (--file <json> | --preset smiley|tongue|smile --corner top-left --size 180)",
+        "  draw          --room <...> (--file <json> | --preset smiley|tongue|smile [--corner top-left] [--center x,y]) [--size 180]",
+        "  delete        --room <...> --ids <uuid,uuid,...>",
         "  mindmap       --room <...> --file <mindmap.json>",
         "  run           --room <...> --file <script.json> [--wait-other] [--require-editor] [--timeout <ms>]",
       ].join("\n"),
@@ -364,14 +374,53 @@ async function runInteractiveCommands() {
     const { session } = await connectRoom(config, flags);
     try {
       if (!session.isEditor) throw new Error("当前助手权限为只读，需要房主先批准编辑权限");
-      const result = await executeEmojiStep(session, {
-        preset: (flagString(flags, "preset") as EmojiPreset | undefined) ?? "smiley",
-        corner: (flagString(flags, "corner") as any) ?? "top-left",
-        size: flagNumber(flags, "size", 180),
-        color: parseColorFlag(flagString(flags, "color")),
-        accentColor: parseColorFlag(flagString(flags, "accent-color")),
+      const file = flagString(flags, "file");
+      if (file) {
+        const strokes = normalizeStrokeInputs(readJsonFile(file));
+        let created: Array<{ uuid: string; pointCount: number }> = [];
+        const result = await session.applyDocChange((doc) => {
+          const appended = appendPenStrokes(doc, strokes);
+          created = appended.strokes;
+          return appended.nextDoc;
+        });
+        console.log(JSON.stringify({ ...summarizeSession(session), result: { ...result, strokes: created } }, null, 2));
+      } else {
+        const result = await executeEmojiStep(session, {
+          preset: (flagString(flags, "preset") as EmojiPreset | undefined) ?? "smiley",
+          center: parseCenterFlag(flagString(flags, "center")),
+          corner: (flagString(flags, "corner") as any) ?? "top-left",
+          size: flagNumber(flags, "size", 180),
+          color: parseColorFlag(flagString(flags, "color")),
+          accentColor: parseColorFlag(flagString(flags, "accent-color")),
+        });
+        console.log(JSON.stringify({ ...summarizeSession(session), result }, null, 2));
+      }
+    } finally {
+      await session.close();
+    }
+    return;
+  }
+
+  if (command === "delete") {
+    const config = resolveConfig(flags);
+    const ids = (flagString(flags, "ids") ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (ids.length === 0) throw new Error("delete 需要 --ids <uuid,uuid,...>");
+    const { session } = await connectRoom(config, flags);
+    try {
+      if (!session.isEditor) throw new Error("当前助手权限为只读，需要房主先批准编辑权限");
+      let deleted: string[] = [];
+      const result = await session.applyDocChange((doc) => {
+        const nextDoc = { objects: { ...doc.objects }, order: [...doc.order] };
+        deleted = ids.filter((id) => id in nextDoc.objects);
+        for (const id of deleted) delete nextDoc.objects[id];
+        const removed = new Set(deleted);
+        nextDoc.order = nextDoc.order.filter((id) => !removed.has(id));
+        return nextDoc;
       });
-      console.log(JSON.stringify({ ...summarizeSession(session), result }, null, 2));
+      console.log(JSON.stringify({ ...summarizeSession(session), result: { ...result, deleted } }, null, 2));
     } finally {
       await session.close();
     }

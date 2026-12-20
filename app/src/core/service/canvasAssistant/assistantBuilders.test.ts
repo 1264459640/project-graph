@@ -17,6 +17,7 @@ describe("canvas assistant builders", () => {
     expect(Array.isArray(first.segments)).toBe(true);
     expect(first.segments[0]._).toBe("PenStrokeSegment");
     expect(first.color._).toBe("Color");
+    expect(first.color.a).toBe(0);
     expect(first.segments[0].location._).toBe("Vector");
   });
 

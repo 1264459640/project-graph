@@ -53,8 +53,9 @@ pnpm assistant -- state --room r-gzxph3
 常用编辑命令：
 
 ```bash
-# 画笔表情包（top-left / top-right / bottom-left / bottom-right）
+# 画笔表情包（top-left / top-right / bottom-left / bottom-right，或用 --center x,y 指定位置）
 pnpm assistant -- draw --room r-gzxph3 --preset tongue --corner top-left --size 180
+pnpm assistant -- draw --room r-gzxph3 --preset tongue --center 0,0 --size 180
 
 # 从 JSON 笔迹文件绘制
 pnpm assistant -- draw --room r-gzxph3 --file strokes.json
@@ -104,10 +105,11 @@ pnpm assistant -- run --room r-gzxph3 --file script.json --wait-other --require-
 
 ## 画图流程（PenStroke）
 
-1. 坐标使用世界坐标；先读取 `state` 获取舞台 `bounds`，用 `computeCornerAnchor` 或 `draw --corner` 避开已有内容。
+1. 坐标使用世界坐标；先读取 `state` 获取舞台 `bounds`，用 `computeCornerAnchor` 或 `draw --corner` 避开已有内容。画布内容跨度很大时角落可能落在当前视野外，可改用 `--center x,y` 放到目标区域附近。
 2. `PenStroke` 由 `PenStrokeSegment { location, pressure }` 数组和 `color { r,g,b,a }` 构成；渲染线宽约为 `pressure * 5 * cameraScale`。`draw --width` / 每条笔画 `width` 会换算为 `pressure = width / 5`。
-3. 圆、弧、嘴等曲线要按弧长密集采样（建议间距 ≤ 线宽/3），渲染器会用相邻中点做二次曲线平滑；每条笔画至少两个点。
-4. 预览/验证：`draw` 返回新增 `strokes` 的 `uuid` 和点数；如需回读，调用 `state` 或 `mindmap` 结果检查 `objectCount`/`bounds`。
+3. 默认墨色使用 `alpha = 0`（渲染时改用当前主题描边色），不要在未指定颜色时写死深色，否则深色主题下会几乎看不见；需要指定颜色时再显式传入 `rgba`。
+4. 圆、弧、嘴等曲线要按弧长密集采样（建议间距 ≤ 线宽/3），渲染器会用相邻中点做二次曲线平滑；每条笔画至少两个点。
+5. 预览/验证：`draw` 返回新增 `strokes` 的 `uuid` 和点数；如需回读，调用 `state` 或 `mindmap` 结果检查 `objectCount`/`bounds`。
 
 表情包示例要点：一个闭合圆脸、左右眼小圆、下弧微笑、吐舌（红色椭圆+中线）、两颊腮红；可通过 `drawEmoji` 一次批量创建，只提交一次 `op`。
 
@@ -134,4 +136,4 @@ pnpm assistant -- run --room r-gzxph3 --file script.json --wait-other --require-
 - `当前助手权限为只读`：请房主在协作窗口批准编辑申请，再执行 `wait --require-editor`。
 - `等待超时：其他协作者上线`：确认用户客户端已登录并加入正确房间（房间号/邀请码一致）。
 - `协作编辑被拒绝：元素正被 X 编辑`：等待对方释放选择/锁后重试，不要强行覆盖。
-- 笔迹不显示：确保每条笔画至少两个点，压力/线宽大于 0，颜色 alpha 为 1。
+- 笔迹不显示：确保每条笔画至少两个点，压力/线宽大于 0；默认墨色应保留 `alpha = 0` 跟随主题，固定颜色时注意与当前主题背景的对比度及当前缩放级别。
