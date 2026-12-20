@@ -30,6 +30,7 @@ import type {
   EditRequest,
   ElementLock,
   JoinRoomParams,
+  JoinRoomResponse,
   MergeConflict,
   RoomSettingsInput,
   RoomSummary,
@@ -189,6 +190,7 @@ export class CollaborationService implements Service {
   };
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
   private checkpointDirty = false;
+  private localSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private userId: string | null = null;
   private sessionId: string | null = null;
   private room: RoomSummary | null = null;
@@ -441,6 +443,34 @@ export class CollaborationService implements Service {
     });
   }
 
+  private scheduleLocalSave() {
+    if (this.project.uri.scheme !== "file") return;
+    if (this.localSaveTimer) clearTimeout(this.localSaveTimer);
+    this.localSaveTimer = setTimeout(() => {
+      this.localSaveTimer = null;
+      void this.saveLocalProjectNow();
+    }, 1500);
+  }
+
+  async saveLocalProjectNow(): Promise<boolean> {
+    if (this.project.uri.scheme !== "file" || this.project.isSaving) return false;
+    try {
+      await this.project.save({ includeThumbnail: false });
+      return true;
+    } catch (error) {
+      toast.error(`保存本地协作画布失败：${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
+  async flushLocalSave(): Promise<void> {
+    if (this.localSaveTimer) {
+      clearTimeout(this.localSaveTimer);
+      this.localSaveTimer = null;
+    }
+    await this.saveLocalProjectNow();
+  }
+
   private async bindRoomMetadata(roomId: string, roomCode?: string) {
     const existing = this.project.metadata.collab;
     if (existing && existing.roomId === roomId) {
@@ -643,6 +673,7 @@ export class CollaborationService implements Service {
         }),
     );
     this.project.loop();
+    this.scheduleLocalSave();
   }
 
   private materializeSerialized(value: unknown, instances: Map<string, Project["stage"][number]>): unknown {
@@ -734,6 +765,7 @@ export class CollaborationService implements Service {
     this.appliedMap = cloneStageMap(doc);
     if (updateAck) this.ackMap = cloneStageMap(doc);
     this.project.loop();
+    this.scheduleLocalSave();
   }
 
   private applyStageMap(doc: StageMapDoc, tags?: string[], references?: Project["references"], updateAck = true) {
@@ -838,6 +870,7 @@ export class CollaborationService implements Service {
       this.appliedMap = cloneStageMap(doc);
       if (updateAck) this.ackMap = cloneStageMap(doc);
       this.project.loop();
+      this.scheduleLocalSave();
     } finally {
       this.applyingRemote = false;
     }
@@ -1002,6 +1035,7 @@ export class CollaborationService implements Service {
       this.editRequests = created.editRequests ?? [];
       this.chats = [];
       await this.bindRoomMetadata(created.roomId, created.roomCode);
+      await this.saveLocalProjectNow();
       this.persistCheckpoint();
       this.emitState();
       this.emitChats();
@@ -1034,6 +1068,13 @@ export class CollaborationService implements Service {
       password: joinParams.password || undefined,
     };
     const joined = await joinCollabRoom(session.token, cleaned);
+    await this.joinPreparedRoom(joined);
+  }
+
+  async joinPreparedRoom(joined: JoinRoomResponse): Promise<void> {
+    const session = await UserState.getSession();
+    if (!session?.token) throw new Error("请先登录 Graphif 账号");
+    await prepareCollabServerBase();
     this.applyStageMap(joined.stage, joined.tags, joined.references);
     this.resetRoomRuntimeState();
     this.roomId = joined.roomId;
@@ -1070,10 +1111,12 @@ export class CollaborationService implements Service {
       ...this.attachmentIdsInStage(joined.stage),
       ...attachments.map((attachment) => attachment.attachmentId),
     ]);
+    await this.saveLocalProjectNow();
     this.emitState();
     this.emitChats();
 
     await this.connectWs(session.token, joined.roomId);
+    await this.saveLocalProjectNow();
     toast.success("已加入协作房间");
   }
 
@@ -1473,6 +1516,7 @@ export class CollaborationService implements Service {
         this.ackMap = patchStageMap(this.ackMap, msg.delta);
         this.version = msg.version;
         this.appliedMap = cloneStageMap(this.ackMap);
+        this.scheduleLocalSave();
         this.setStatus("synced");
         this.persistCheckpoint();
         this.flushIfDirty();
@@ -1842,6 +1886,7 @@ export class CollaborationService implements Service {
     }
     if (!this.transport.connected) {
       this.setStatus("disconnected");
+      this.scheduleLocalSave();
       this.persistCheckpoint();
       return;
     }
@@ -1868,6 +1913,7 @@ export class CollaborationService implements Service {
 
     this.dirty = true;
     this.flushIfDirty();
+    this.scheduleLocalSave();
     void this.queueAttachmentSync().catch((error) => {
       toast.error(`上传附件失败：${error instanceof Error ? error.message : String(error)}`);
     });
@@ -2015,6 +2061,11 @@ export class CollaborationService implements Service {
         this.conflicts.length > 0 ||
         changedStagePaths(this.ackMap, this.snapshotMap()).length > 0);
     this.persistCheckpoint(true);
+    if (this.localSaveTimer) {
+      clearTimeout(this.localSaveTimer);
+      this.localSaveTimer = null;
+    }
+    void this.saveLocalProjectNow();
     if (pending) {
       toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
     }

@@ -29,6 +29,11 @@ import { RecentFileManager } from "./dataFileService/RecentFileManager";
 import { FeatureFlags } from "./FeatureFlags";
 import { Settings } from "./Settings";
 import { Telemetry } from "./Telemetry";
+import { UserState } from "./UserState";
+import { joinCollabRoom } from "./collaboration/CollabApi";
+import type { JoinRoomParams, JoinRoomResponse } from "./collaboration/CollabProtocol";
+import { CollabLocalWorkspace, isSameLocalCanvas } from "./collaboration/CollabLocalWorkspace";
+import { prepareCollabServerBase } from "./collaboration/CollaborationService";
 
 import GlobalMenuContent from "@/components/global-menu-content";
 import CollaborationWindow from "@/sub/CollaborationWindow";
@@ -122,6 +127,107 @@ export async function onStartCollaboration() {
   }
 }
 
+function getActiveCollabSourceProject(): Project | undefined {
+  const resource = store.get(activeResourceTabAtom);
+  if (resource instanceof Project) return resource;
+  const active = store.get(activeTabAtom);
+  return active instanceof Project ? active : undefined;
+}
+
+function findOpenProjectByFsPath(filePath: string): Project | undefined {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  return store
+    .get(tabsAtom)
+    .find(
+      (tab): tab is Project =>
+        tab instanceof Project &&
+        tab.uri.scheme === "file" &&
+        tab.uri.fsPath.replace(/\\/g, "/").toLowerCase() === normalized,
+    );
+}
+
+async function confirmBackupAndDownload(joined: JoinRoomResponse, sourceProject?: Project): Promise<boolean> {
+  const sourceTitle = sourceProject?.title ?? "无";
+  const result = await Dialog.buttons(
+    "加入协作房间",
+    `当前画布「${sourceTitle}」不是服务器上的「${joined.title || joined.roomCode || joined.roomId}」画布。\n\n加入协作前需要先备份当前画布，然后重新下载服务器画布并保存为同名本地画布文件。是否继续？`,
+    [
+      { id: "cancel", label: "取消", variant: "ghost" },
+      { id: "backup-download", label: "备份并下载" },
+    ],
+  );
+  return result === "backup-download";
+}
+
+export async function joinCollaborationWithLocalWorkspace(
+  params: JoinRoomParams | string,
+  sourceProject?: Project,
+): Promise<Project | null> {
+  const session = await UserState.getSession();
+  if (!session?.token) throw new Error("请先登录 Graphif 账号");
+  await prepareCollabServerBase();
+
+  const joinParams: JoinRoomParams = typeof params === "string" ? { roomCode: params } : params;
+  const cleaned: JoinRoomParams = {
+    roomId: joinParams.roomId || undefined,
+    roomCode: joinParams.roomCode?.trim() || undefined,
+    inviteCode: joinParams.inviteCode?.trim() || undefined,
+    password: joinParams.password || undefined,
+  };
+  const joined = await joinCollabRoom(session.token, cleaned);
+  const current = sourceProject ?? getActiveCollabSourceProject();
+
+  if (isSameLocalCanvas(current, joined)) {
+    const backupPath = await CollabLocalWorkspace.backupProjectToLocal(current, "before-collab-sync");
+    toast.success(`已自动备份本地画布：${backupPath}`);
+    await current.collaboration.joinPreparedRoom(joined);
+    await current.collaboration.saveLocalProjectNow();
+    await CollabLocalWorkspace.setLocalFilePath(joined.roomId, current.uri.fsPath);
+    return current;
+  }
+
+  const confirmed = await confirmBackupAndDownload(joined, current);
+  if (!confirmed) return null;
+  if (current) {
+    const backupPath = await CollabLocalWorkspace.backupProjectToLocal(current, "before-collab-join");
+    toast.success(`已备份当前画布：${backupPath}`);
+  }
+
+  let targetProject: Project | undefined;
+  const mappedPath = await CollabLocalWorkspace.getLocalFilePath(joined.roomId);
+  let targetPath = mappedPath && (await exists(mappedPath)) ? mappedPath : null;
+  if (!targetPath) {
+    const targetUri = await CollabLocalWorkspace.buildLocalFileUri(joined);
+    targetPath = targetUri.fsPath;
+  }
+  if (await exists(targetPath)) {
+    targetProject = findOpenProjectByFsPath(targetPath);
+    if (!targetProject) {
+      targetProject = await onOpenFile(URI.file(targetPath), "collaboration-join");
+    }
+    if (!targetProject) throw new Error("无法打开本地协作画布文件");
+    const backupPath = await CollabLocalWorkspace.backupProjectToLocal(targetProject, "before-collab-resync");
+    toast.success(`已备份原本地协作画布：${backupPath}`);
+  } else {
+    const targetUri = URI.file(targetPath);
+    targetProject = new Project(targetUri);
+    loadAllServicesBeforeInit(targetProject);
+    await targetProject.init();
+    loadAllServicesAfterInit(targetProject);
+    store.set(tabsAtom, [...store.get(tabsAtom), targetProject]);
+    store.set(activeTabAtom, targetProject);
+    store.set(activeResourceTabAtom, targetProject);
+    await RecentFileManager.addRecentFileByUri(targetUri);
+  }
+
+  await targetProject.collaboration.joinPreparedRoom(joined);
+  await targetProject.collaboration.saveLocalProjectNow();
+  await CollabLocalWorkspace.setLocalFilePath(joined.roomId, targetProject.uri.fsPath);
+  store.set(activeTabAtom, targetProject);
+  store.set(activeResourceTabAtom, targetProject);
+  return targetProject;
+}
+
 export async function onJoinCollaboration() {
   if (!FeatureFlags.USER) {
     toast.error("云服务未启用（缺少 LR_API_BASE_URL）");
@@ -134,45 +240,38 @@ export async function onJoinCollaboration() {
   const code = roomInput.trim();
   // 8 位大写字母数字通常为邀请码，否则按房间号处理
   const looksLikeInviteCode = /^[A-Za-z0-9]{8}$/.test(code);
-
-  const project = new Project(URI.parse(`collab:${code.toLowerCase()}`));
-  loadAllServicesBeforeInit(project);
-  await project.init();
-  loadAllServicesAfterInit(project);
-
-  const tryJoin = async (password?: string) => {
-    await project.collaboration.joinRoom({
-      roomCode: looksLikeInviteCode ? undefined : code,
-      inviteCode: looksLikeInviteCode ? code.toUpperCase() : undefined,
-      password,
-    });
-  };
+  const source = getActiveCollabSourceProject();
 
   try {
+    let target: Project | null = null;
     try {
-      await tryJoin();
+      target = await joinCollaborationWithLocalWorkspace(
+        {
+          roomCode: looksLikeInviteCode ? undefined : code,
+          inviteCode: looksLikeInviteCode ? code.toUpperCase() : undefined,
+        },
+        source,
+      );
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
       if (!message.includes("密码")) throw e;
       const password = await Dialog.input("加入协作", "该房间需要密码，请输入房间密码", {
         placeholder: "房间密码",
       });
-      if (!password) {
-        project.collaboration.dispose();
-        return;
-      }
-      await tryJoin(password);
+      if (!password) return;
+      target = await joinCollaborationWithLocalWorkspace(
+        {
+          roomCode: looksLikeInviteCode ? undefined : code,
+          inviteCode: looksLikeInviteCode ? code.toUpperCase() : undefined,
+          password,
+        },
+        source,
+      );
     }
-    if (project.collaboration.currentRoomId) {
-      project.uri = URI.parse(`collab:${project.collaboration.currentRoomId}`);
-    }
-    store.set(tabsAtom, [...store.get(tabsAtom), project]);
-    store.set(activeTabAtom, project);
-    store.set(activeResourceTabAtom, project);
+    if (!target) return;
     const { default: CollaborationWindow } = await import("@/sub/CollaborationWindow");
     CollaborationWindow.open();
   } catch (e) {
-    project.collaboration.dispose();
     toast.error(e instanceof Error ? e.message : "加入协作失败");
   }
 }
@@ -194,6 +293,7 @@ export async function onLeaveCollaboration() {
     toast.message("当前不在协作会话中");
     return;
   }
+  await project.collaboration.flushLocalSave();
   project.collaboration.leave();
   const { default: CollaborationWindow } = await import("@/sub/CollaborationWindow");
   CollaborationWindow.closeAll();
