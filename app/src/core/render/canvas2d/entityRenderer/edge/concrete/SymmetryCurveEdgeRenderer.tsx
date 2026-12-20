@@ -5,7 +5,8 @@ import { Effect } from "@/core/service/feedbackService/effectEngine/effectObject
 import { LineEdge } from "@/core/stage/stageObject/association/LineEdge";
 import { Edge } from "@/core/stage/stageObject/association/Edge";
 import { Color, ProgressNumber, Vector } from "@graphif/data-structures";
-import { CubicBezierCurve, Line, SymmetryCurve } from "@graphif/shapes";
+import { CubicBezierCurve, Line, Rectangle, SymmetryCurve } from "@graphif/shapes";
+import { getMultiLineTextSize } from "@/utils/font";
 // import { ConnectPoint } from "@/core/stage/stageObject/entity/ConnectPoint";
 import { Project, service } from "@/core/Project";
 import { EdgeRendererClass } from "@/core/render/canvas2d/entityRenderer/edge/EdgeRendererClass";
@@ -340,7 +341,7 @@ export class SymmetryCurveEdgeRenderer extends EdgeRendererClass {
 
     if (edge.text.trim() !== "") {
       const midPoint = bezier.getPointByT(0.5);
-      textNode = SvgUtils.textFromCenterWithStroke(
+      textNode = SvgUtils.textFromCenterWithPlate(
         edge.text,
         midPoint,
         edge.textFontSize,
@@ -584,9 +585,24 @@ export class SymmetryCurveEdgeRenderer extends EdgeRendererClass {
     if (edge.text.trim() === "") {
       return;
     }
+    const center = curve.bezier.getPointByT(0.5);
+    const textSize = getMultiLineTextSize(edge.text, edge.textFontSize, 1.2);
+    const paddingX = edge.textFontSize * 0.45;
+    const paddingY = edge.textFontSize * 0.18;
+    const background = new Rectangle(
+      new Vector(center.x - textSize.x / 2 - paddingX, center.y - textSize.y / 2 - paddingY),
+      new Vector(textSize.x + paddingX * 2, textSize.y + paddingY * 2),
+    );
+    this.project.shapeRenderer.renderRect(
+      this.project.renderer.transformWorld2View(background),
+      this.project.stageStyleManager.currentStyle.Background,
+      Color.Transparent,
+      0,
+      edge.textFontSize * 0.3 * this.project.camera.currentScale,
+    );
     this.project.textRenderer.renderMultiLineTextFromCenterWithStroke(
       edge.text,
-      this.project.renderer.transformWorld2View(curve.bezier.getPointByT(0.5)),
+      this.project.renderer.transformWorld2View(center),
       edge.textFontSize * this.project.camera.currentScale,
       edge.color.equals(Color.Transparent) ? this.project.stageStyleManager.currentStyle.StageObjectBorder : edge.color,
       this.project.stageStyleManager.currentStyle.Background,

@@ -1156,6 +1156,10 @@ settings:
     title: 自動批准 MCP 工具
     description: |
       開啟後，MCP 工具不用逐次確認就可以執行。本機 stdio 程序第一次啟動時仍然需要另外確認。
+  aiDesktopMcpEnabled:
+    title: 啟用桌面 MCP 服務
+    description: |
+      允許外部 AI 用戶端透過本機 MCP 讀取和操作 Project Graph 目前開啟的工程。
   textIntegerLocationAndSizeRender:
     title: 文字整數位置和大小渲染
     description: '開啟後，一切文字的大小和位置都是整數，以節省渲染效能。
@@ -1581,6 +1585,9 @@ controlSettingsGroup:
   openAITools:
     title: 打開AI工具
     description: 打開AI工具窗口
+  openMCPSettings:
+    title: MCP 設定
+    description: 設定和管理 MCP 伺服器
   openAboutWindow:
     title: 關於窗口
     description: 打開關於Project Graph的窗口

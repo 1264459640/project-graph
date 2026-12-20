@@ -30,16 +30,19 @@ const expectedCustomToolNames = [
   "toggle_checkmark",
   "export_image",
   "export_tree_text",
+  "create_graph",
+  "layout_graph",
+  "check_layout",
 ];
 
 describe("Desktop MCP tool catalog", () => {
-  it("exposes the 29 native built-in tools plus exactly 22 desktop-only tools", () => {
+  it("exposes the 29 native built-in tools plus exactly 25 desktop-only tools", () => {
     const tools = createDesktopMcpToolList();
-    expect(tools).toHaveLength(51);
+    expect(tools).toHaveLength(54);
     expect(tools.slice(0, 29).map(({ name }) => name)).toEqual(builtInToolCatalog.map(({ name }) => name));
     expect(tools.slice(29).map(({ name }) => name)).toEqual(expectedCustomToolNames);
     expect(customDesktopMcpToolCatalog.map(({ name }) => name)).toEqual(expectedCustomToolNames);
-    expect(new Set(tools.map(({ name }) => name)).size).toBe(51);
+    expect(new Set(tools.map(({ name }) => name)).size).toBe(54);
   });
 
   it("keeps the existing chat and CLI catalogs at their native 29 tools", () => {
@@ -157,6 +160,24 @@ describe("Desktop MCP tool catalog", () => {
       destructiveHint: true,
       idempotentHint: false,
     });
+    expect(annotationsFor("create_graph")).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+    expect(annotationsFor("layout_graph")).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(annotationsFor("check_layout")).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
   });
 
   it("validates strict desktop inputs without accepting project paths", () => {
@@ -182,5 +203,40 @@ describe("Desktop MCP tool catalog", () => {
       scope: "all",
       maxDimension: 1920,
     });
+
+    const createGraph = getCustomDesktopMcpTool("create_graph")!;
+    expect(
+      createGraph.inputSchema.safeParse({
+        nodes: [
+          { key: "a", text: "A", color: [255, 0, 0, 1] },
+          { key: "b", text: "B" },
+        ],
+        edges: [{ source: "a", target: "b", text: "连接" }],
+        sectionTitle: "测试图",
+      }).success,
+    ).toBe(true);
+    expect(
+      createGraph.inputSchema.safeParse({
+        nodes: [
+          { key: "a", text: "A" },
+          { key: "a", text: "B" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(createGraph.inputSchema.safeParse({ nodes: [{ key: "a", text: "A", color: [256, 0, 0, 1] }] }).success).toBe(
+      false,
+    );
+
+    const layoutGraph = getCustomDesktopMcpTool("layout_graph")!;
+    expect(layoutGraph.inputSchema.parse({ refs: ["n1", "n2"] })).toEqual({
+      refs: ["n1", "n2"],
+      strategy: "auto",
+      direction: "horizontal",
+    });
+    expect(layoutGraph.inputSchema.safeParse({ refs: ["n1", "n1"] }).success).toBe(false);
+
+    const checkLayout = getCustomDesktopMcpTool("check_layout")!;
+    expect(checkLayout.inputSchema.safeParse({}).success).toBe(true);
+    expect(checkLayout.inputSchema.safeParse({ refs: ["e1"] }).success).toBe(false);
   });
 });

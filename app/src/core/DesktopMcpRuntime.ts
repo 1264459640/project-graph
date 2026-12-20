@@ -2,6 +2,7 @@ import { Project, ProjectState } from "@/core/Project";
 import { closeProjectTabWithConfirmation } from "@/core/ProjectClose";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { onOpenFile } from "@/core/service/GlobalMenu";
+import { Settings } from "@/core/service/Settings";
 import { AIProjectReferenceStore } from "@/core/service/dataManageService/aiEngine/AIProjectReferenceStore";
 import type { AIObjectReferenceRegistry } from "@/core/service/dataManageService/aiEngine/AIObjectReferenceRegistry";
 import {
@@ -16,6 +17,21 @@ import {
   type CustomDesktopMcpToolDefinition,
 } from "@/core/service/dataManageService/aiEngine/DesktopMcpToolCatalog";
 import { GenerateScreenshot } from "@/core/service/dataGenerateService/generateScreenshot";
+import {
+  computeGraphLayout,
+  evaluateGraphLayout,
+  getGraphLayoutBounds,
+  GRAPH_LAYOUT_LABEL_PADDING,
+  type GraphLabelMode,
+  type GraphLayoutBounds,
+  type GraphLayoutDirection,
+  type GraphLayoutEdge,
+  type GraphLayoutEvaluation,
+  type GraphLayoutMetrics,
+  type GraphLayoutNode,
+  type GraphLayoutOptions,
+  type GraphLayoutPoint,
+} from "@/core/service/controlService/autoLayoutEngine/graphLayoutEngine";
 import { Association } from "@/core/stage/stageObject/abstract/Association";
 import { ConnectableEntity } from "@/core/stage/stageObject/abstract/ConnectableEntity";
 import { Entity } from "@/core/stage/stageObject/abstract/StageEntity";
@@ -23,9 +39,10 @@ import type { StageObject } from "@/core/stage/stageObject/abstract/StageObject"
 import { Edge } from "@/core/stage/stageObject/association/Edge";
 import { LineEdge } from "@/core/stage/stageObject/association/LineEdge";
 import { MultiTargetUndirectedEdge } from "@/core/stage/stageObject/association/MutiTargetUndirectedEdge";
+import { Section } from "@/core/stage/stageObject/entity/Section";
 import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
 import { activeResourceTabAtom, store, tabsAtom } from "@/state";
-import { Vector } from "@graphif/data-structures";
+import { Color, Vector } from "@graphif/data-structures";
 import { Rectangle } from "@graphif/shapes";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -421,6 +438,537 @@ function getCheckmarkState(text: string): { checked: boolean | undefined; conten
   return { checked: undefined, content: text };
 }
 
+type LiveGraphNodeInput = {
+  id: string;
+  entity: Entity;
+};
+
+type LiveGraphEdgeInput = {
+  id: string;
+  edge: LineEdge;
+};
+
+type CreateGraphNodeSpec = {
+  key: string;
+  text: string;
+  color?: [number, number, number, number];
+};
+
+type CreateGraphEdgeSpec = {
+  source: string;
+  target: string;
+  text?: string;
+};
+
+type LiveGraphLayoutSnapshot = {
+  layoutNodes: GraphLayoutNode[];
+  layoutEdges: GraphLayoutEdge[];
+  positions: Record<string, GraphLayoutPoint>;
+  options: GraphLayoutOptions;
+  labelMode: GraphLabelMode;
+  labelCount: number;
+  ignoredSelfLoopCount: number;
+};
+
+function getGraphLineStyle(): Settings["lineStyle"] {
+  return Settings.lineStyle ?? "bezier";
+}
+
+function getGraphLabelMode(): GraphLabelMode {
+  return getGraphLineStyle() === "bezier" ? "bezier" : "straight";
+}
+
+function getReadableEdgeColor(project: Project): Color {
+  const background = project.stageStyleManager.currentStyle.Background;
+  const luminance = (0.2126 * background.r + 0.7152 * background.g + 0.0722 * background.b) / 255;
+  return luminance < 0.5 ? new Color(226, 235, 245, 1) : new Color(30, 41, 59, 1);
+}
+
+function buildLiveGraphLayoutSnapshot(
+  nodes: LiveGraphNodeInput[],
+  edgeItems: LiveGraphEdgeInput[],
+  direction: GraphLayoutDirection,
+): LiveGraphLayoutSnapshot {
+  const layoutNodes: GraphLayoutNode[] = [];
+  const positions: Record<string, GraphLayoutPoint> = {};
+  const idByUuid = new Map<string, string>();
+  for (const { id, entity } of nodes) {
+    const rect = entity.collisionBox.getRectangle();
+    idByUuid.set(entity.uuid, id);
+    layoutNodes.push({ id, width: rect.size.x, height: rect.size.y });
+    positions[id] = { x: rect.left, y: rect.top };
+  }
+
+  const layoutEdges: GraphLayoutEdge[] = [];
+  let labelCount = 0;
+  let ignoredSelfLoopCount = 0;
+  for (const { id, edge } of edgeItems) {
+    const source = idByUuid.get(edge.source.uuid);
+    const target = idByUuid.get(edge.target.uuid);
+    if (!source || !target) continue;
+    if (source === target) {
+      ignoredSelfLoopCount++;
+      continue;
+    }
+    let labelWidth: number | undefined;
+    let labelHeight: number | undefined;
+    if (edge.text.trim() !== "") {
+      const size = edge.textRectangle.size;
+      if (size.x > 0 && size.y > 0) {
+        labelWidth = size.x;
+        labelHeight = size.y;
+        labelCount++;
+      }
+    }
+    layoutEdges.push({
+      id,
+      source,
+      target,
+      labelWidth,
+      labelHeight,
+      shiftIndex: edge.shiftingIndex ?? 0,
+      canonicalReversed: edge.source.uuid > edge.target.uuid,
+    });
+  }
+
+  const labelMode = getGraphLabelMode();
+  return {
+    layoutNodes,
+    layoutEdges,
+    positions,
+    options: {
+      direction,
+      labelMode,
+      labelPadding: GRAPH_LAYOUT_LABEL_PADDING,
+    },
+    labelMode,
+    labelCount,
+    ignoredSelfLoopCount,
+  };
+}
+
+function toGraphLayoutMetrics(evaluation: GraphLayoutEvaluation): GraphLayoutMetrics {
+  return {
+    nodeOverlapCount: evaluation.nodeOverlapCount,
+    labelLabelOverlapCount: evaluation.labelLabelOverlapCount,
+    labelNodeOverlapCount: evaluation.labelNodeOverlapCount,
+    edgeCrossingCount: evaluation.edgeCrossingCount,
+    edgeLabelCrossingCount: evaluation.edgeLabelCrossingCount,
+    edgeNodeIntersectionCount: evaluation.edgeNodeIntersectionCount,
+    width: evaluation.width,
+    height: evaluation.height,
+    area: evaluation.area,
+  };
+}
+
+function rectanglesOverlapWithGap(first: Rectangle, second: Rectangle, gap: number): boolean {
+  return (
+    first.left < second.right + gap &&
+    first.right + gap > second.left &&
+    first.top < second.bottom + gap &&
+    first.bottom + gap > second.top
+  );
+}
+
+function chooseGraphPlacement(
+  project: Project,
+  bounds: GraphLayoutBounds,
+  obstacles: Rectangle[],
+): { left: number; top: number } {
+  const viewport = project.renderer.getCoverWorldRectangle();
+  let left = viewport.center.x - bounds.width / 2;
+  const top = viewport.center.y - bounds.height / 2;
+  const placementGap = 160;
+  const width = Math.max(bounds.width, 1);
+  const height = Math.max(bounds.height, 1);
+  for (let attempt = 0; attempt <= obstacles.length; attempt++) {
+    const candidate = new Rectangle(new Vector(left, top), new Vector(width, height));
+    const blocking = obstacles.filter((rect) => rectanglesOverlapWithGap(candidate, rect, placementGap));
+    if (blocking.length === 0) break;
+    left = Math.max(...blocking.map((rect) => rect.right)) + placementGap;
+  }
+  return { left, top };
+}
+
+function collectSectionTree(section: Section): Set<Entity> {
+  const members = new Set<Entity>();
+  const visit = (current: Section) => {
+    for (const child of current.children) {
+      if (members.has(child)) continue;
+      members.add(child);
+      if (child instanceof Section) visit(child);
+    }
+  };
+  visit(section);
+  return members;
+}
+
+function chooseLayoutPlacement(
+  project: Project,
+  bounds: GraphLayoutBounds,
+  movingEntities: Entity[],
+  parentSection: Section | null,
+): { left: number; top: number } {
+  const moving = new Set(movingEntities);
+  const excluded = parentSection ? collectSectionTree(parentSection) : new Set<Entity>();
+  const obstacles: Rectangle[] = [];
+  for (const entity of project.stageManager.getEntities()) {
+    if (moving.has(entity) || excluded.has(entity)) continue;
+    if (entity instanceof Section && entity.children.some((child) => moving.has(child))) continue;
+    const rect = entity.collisionBox.getRectangle();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    obstacles.push(rect);
+  }
+  return chooseGraphPlacement(project, bounds, obstacles);
+}
+
+function moveEntitiesToLayoutPositions(
+  project: Project,
+  placements: Array<{ entity: Entity; target: GraphLayoutPoint }>,
+): number {
+  let movedCount = 0;
+  const previousDepth = project.sectionMoveDepth ?? 0;
+  project.sectionMoveDepth = previousDepth + 1;
+  try {
+    for (const { entity, target } of placements) {
+      const rect = entity.collisionBox.getRectangle();
+      if (Math.abs(rect.left - target.x) < 0.001 && Math.abs(rect.top - target.y) < 0.001) continue;
+      entity.moveTo(new Vector(target.x, target.y));
+      movedCount++;
+    }
+  } finally {
+    project.sectionMoveDepth = previousDepth;
+  }
+  return movedCount;
+}
+
+function refreshLayoutSections(project: Project, entities: Entity[]) {
+  const sections = new Set<Section>();
+  for (const entity of entities) {
+    let current = entity.parentSection;
+    while (current) {
+      sections.add(current);
+      current = current.parentSection;
+    }
+  }
+  for (const section of sections) {
+    section.adjustLocationAndSize();
+  }
+  for (const section of sections) {
+    project.sectionCollisionSolver?.solveOverlaps(section);
+  }
+}
+
+async function executeCreateGraph(
+  project: Project,
+  input: any,
+  references: AIObjectReferenceRegistry,
+  signal: AbortSignal,
+): Promise<DesktopMcpToolValue> {
+  throwIfAborted(signal);
+  const keySet = new Set<string>();
+  for (const node of input.nodes) {
+    if (keySet.has(node.key)) {
+      throw new DesktopMcpRuntimeError("INVALID_GRAPH", `节点 key 重复：${node.key}`);
+    }
+    keySet.add(node.key);
+  }
+  for (let index = 0; index < input.edges.length; index++) {
+    const edge = input.edges[index];
+    if (!keySet.has(edge.source)) {
+      throw new DesktopMcpRuntimeError("INVALID_GRAPH", `第 ${index + 1} 条连线的 source 不存在：${edge.source}`);
+    }
+    if (!keySet.has(edge.target)) {
+      throw new DesktopMcpRuntimeError("INVALID_GRAPH", `第 ${index + 1} 条连线的 target 不存在：${edge.target}`);
+    }
+    if (edge.source === edge.target) {
+      throw new DesktopMcpRuntimeError("INVALID_GRAPH", `第 ${index + 1} 条连线是自环，自动布局暂不支持自环`);
+    }
+  }
+
+  const obstacles = project.stageManager
+    .getEntities()
+    .filter((entity) => entity.parentSection === null)
+    .map((entity) => entity.collisionBox.getRectangle());
+  const createdNodes: Array<{ key: string; node: TextNode }> = input.nodes.map((spec: CreateGraphNodeSpec) => ({
+    key: spec.key,
+    node: new TextNode(project, {
+      text: spec.text,
+      color: spec.color ? new Color(...(spec.color as [number, number, number, number])) : Color.Transparent,
+    }),
+  }));
+  const nodeByKey = new Map<string, TextNode>(createdNodes.map((item) => [item.key, item.node]));
+  const edgeColor = input.edgeColor
+    ? new Color(...(input.edgeColor as [number, number, number, number]))
+    : getReadableEdgeColor(project);
+  const createdEdges: Array<{
+    id: string;
+    sourceKey: string;
+    targetKey: string;
+    text: string;
+    edge: LineEdge;
+  }> = input.edges.map((spec: CreateGraphEdgeSpec, index: number) => ({
+    id: `edge-${index + 1}`,
+    sourceKey: spec.source,
+    targetKey: spec.target,
+    text: spec.text ?? "",
+    edge: new LineEdge(project, {
+      associationList: [nodeByKey.get(spec.source)!, nodeByKey.get(spec.target)!],
+      text: spec.text ?? "",
+      color: edgeColor.clone(),
+      lineType: Settings.defaultEdgeLineType,
+      arrowType: Settings.defaultEdgeArrowType,
+    }),
+  }));
+  const createdObjects: StageObject[] = [];
+  let section: Section | undefined;
+
+  try {
+    for (const item of createdNodes) {
+      project.stageManager.add(item.node, true);
+      createdObjects.push(item.node);
+    }
+    for (const item of createdEdges) {
+      project.stageManager.add(item.edge, true);
+      createdObjects.push(item.edge);
+    }
+    project.stageManager.updateReferences();
+
+    const snapshot = buildLiveGraphLayoutSnapshot(
+      createdNodes.map(({ key, node }) => ({ id: key, entity: node })),
+      createdEdges.map(({ id, edge }) => ({ id, edge })),
+      input.direction,
+    );
+    const layout = computeGraphLayout(snapshot.layoutNodes, snapshot.layoutEdges, {
+      ...snapshot.options,
+      strategy: input.strategy,
+    });
+    const placement = chooseGraphPlacement(project, layout.bounds, obstacles);
+    const offsetX = placement.left - layout.bounds.x;
+    const offsetY = placement.top - layout.bounds.y;
+    moveEntitiesToLayoutPositions(
+      project,
+      createdNodes.map(({ key, node }) => ({
+        entity: node,
+        target: {
+          x: layout.positions[key].x + offsetX,
+          y: layout.positions[key].y + offsetY,
+        },
+      })),
+    );
+
+    if (input.sectionTitle !== undefined) {
+      section = await project.sectionPackManager.packEntityToSection(createdNodes.map(({ node }) => node));
+      if (!section) {
+        throw new DesktopMcpRuntimeError("SECTION_CREATION_FAILED", "新图未能打包为 Section；请确认舞台状态后重试。");
+      }
+      createdObjects.push(section);
+      section.rename(input.sectionTitle);
+    }
+    throwIfAborted(signal);
+    project.stageManager.updateReferences();
+
+    const finalSnapshot = buildLiveGraphLayoutSnapshot(
+      createdNodes.map(({ key, node }) => ({ id: key, entity: node })),
+      createdEdges.map(({ id, edge }) => ({ id, edge })),
+      input.direction,
+    );
+    const finalEvaluation = evaluateGraphLayout(
+      finalSnapshot.layoutNodes,
+      finalSnapshot.layoutEdges,
+      finalSnapshot.positions,
+      finalSnapshot.options,
+    );
+    const finalBounds = getGraphLayoutBounds(
+      finalSnapshot.layoutNodes,
+      finalSnapshot.layoutEdges,
+      finalSnapshot.positions,
+      finalSnapshot.options,
+    );
+    const nodeOutputs = createdNodes.map(({ key, node }) => {
+      const rect = node.collisionBox.getRectangle();
+      return {
+        key,
+        ref: references.getOrCreateRef(node),
+        x: rect.left,
+        y: rect.top,
+        width: rect.size.x,
+        height: rect.size.y,
+      };
+    });
+    const edgeOutputs = createdEdges.map(({ edge, sourceKey, targetKey, text }) => ({
+      ref: references.getOrCreateRef(edge),
+      sourceKey,
+      targetKey,
+      text,
+    }));
+    const sectionRef = section ? references.getOrCreateRef(section) : null;
+    project.historyManager.recordStep();
+    return {
+      structured: {
+        projectId: project.id,
+        requestedStrategy: input.strategy,
+        strategy: layout.strategy,
+        direction: layout.direction,
+        labelMode: finalSnapshot.labelMode,
+        nodes: nodeOutputs,
+        edges: edgeOutputs,
+        sectionRef,
+        metrics: toGraphLayoutMetrics(finalEvaluation),
+        bounds: finalBounds,
+      },
+    };
+  } catch (error) {
+    for (const object of [...createdObjects].reverse()) {
+      project.stageManager.delete(object);
+    }
+    project.stageManager.updateReferences();
+    throw error;
+  }
+}
+
+function executeLayoutGraph(project: Project, input: any, references: AIObjectReferenceRegistry): DesktopMcpToolValue {
+  const nodeItems: LiveGraphNodeInput[] = input.refs.map((ref: string) => {
+    const entity = resolveNodeObject(references, ref);
+    if (entity instanceof Section) {
+      throw new DesktopMcpRuntimeError("WRONG_OBJECT_TYPE", `引用 ${ref} 是 Section，不能作为布局节点。`);
+    }
+    return { id: ref, entity };
+  });
+  const parentSection = nodeItems[0].entity.parentSection;
+  if (nodeItems.some(({ entity }) => entity.parentSection !== parentSection)) {
+    throw new DesktopMcpRuntimeError(
+      "MIXED_CONTAINERS",
+      "参与自动布局的节点必须位于同一直属 Section 层级；请按分组分别布局。",
+    );
+  }
+  const locked = nodeItems.find(({ entity }) => project.sectionMethods.isObjectBeLockedBySection(entity));
+  if (locked) {
+    throw new DesktopMcpRuntimeError("OBJECT_LOCKED", `引用 ${locked.id} 位于锁定的 Section 中，不能移动。`);
+  }
+
+  const idByUuid = new Map(nodeItems.map(({ id, entity }) => [entity.uuid, id]));
+  const edgeItems: LiveGraphEdgeInput[] = project.stageManager
+    .getLineEdges()
+    .filter((edge) => idByUuid.has(edge.source.uuid) && idByUuid.has(edge.target.uuid))
+    .map((edge) => ({ id: edge.uuid, edge }));
+  const beforeSnapshot = buildLiveGraphLayoutSnapshot(nodeItems, edgeItems, input.direction);
+  const beforeEvaluation = evaluateGraphLayout(
+    beforeSnapshot.layoutNodes,
+    beforeSnapshot.layoutEdges,
+    beforeSnapshot.positions,
+    beforeSnapshot.options,
+  );
+  const layout = computeGraphLayout(beforeSnapshot.layoutNodes, beforeSnapshot.layoutEdges, {
+    ...beforeSnapshot.options,
+    strategy: input.strategy,
+  });
+  const placement = chooseLayoutPlacement(
+    project,
+    layout.bounds,
+    nodeItems.map(({ entity }) => entity),
+    parentSection,
+  );
+  const offsetX = placement.left - layout.bounds.x;
+  const offsetY = placement.top - layout.bounds.y;
+  const movedCount = moveEntitiesToLayoutPositions(
+    project,
+    nodeItems.map(({ id, entity }) => ({
+      entity,
+      target: {
+        x: layout.positions[id].x + offsetX,
+        y: layout.positions[id].y + offsetY,
+      },
+    })),
+  );
+  if (movedCount > 0) {
+    refreshLayoutSections(
+      project,
+      nodeItems.map(({ entity }) => entity),
+    );
+    project.stageManager.updateReferences();
+    project.historyManager.recordStep();
+  }
+
+  const afterSnapshot = buildLiveGraphLayoutSnapshot(nodeItems, edgeItems, input.direction);
+  const afterEvaluation = evaluateGraphLayout(
+    afterSnapshot.layoutNodes,
+    afterSnapshot.layoutEdges,
+    afterSnapshot.positions,
+    afterSnapshot.options,
+  );
+  const afterBounds = getGraphLayoutBounds(
+    afterSnapshot.layoutNodes,
+    afterSnapshot.layoutEdges,
+    afterSnapshot.positions,
+    afterSnapshot.options,
+  );
+  return {
+    structured: {
+      projectId: project.id,
+      requestedStrategy: input.strategy,
+      strategy: layout.strategy,
+      direction: layout.direction,
+      labelMode: afterSnapshot.labelMode,
+      nodeCount: nodeItems.length,
+      edgeCount: afterSnapshot.layoutEdges.length,
+      ignoredSelfLoopCount: afterSnapshot.ignoredSelfLoopCount,
+      movedCount,
+      before: toGraphLayoutMetrics(beforeEvaluation),
+      after: toGraphLayoutMetrics(afterEvaluation),
+      bounds: afterBounds,
+    },
+  };
+}
+
+function executeCheckLayout(project: Project, input: any, references: AIObjectReferenceRegistry): DesktopMcpToolValue {
+  const nodeItems: LiveGraphNodeInput[] = input.refs
+    ? input.refs.map((ref: string) => {
+        const entity = resolveNodeObject(references, ref);
+        if (entity instanceof Section) {
+          throw new DesktopMcpRuntimeError("WRONG_OBJECT_TYPE", `引用 ${ref} 是 Section，不能作为布局节点。`);
+        }
+        return { id: ref, entity };
+      })
+    : project.stageManager
+        .getEntities()
+        .filter((entity) => !(entity instanceof Section))
+        .map((entity) => ({ id: references.getOrCreateRef(entity), entity }));
+  const idByUuid = new Map(nodeItems.map(({ id, entity }) => [entity.uuid, id]));
+  const edgeItems: LiveGraphEdgeInput[] = project.stageManager
+    .getLineEdges()
+    .filter((edge) => idByUuid.has(edge.source.uuid) && idByUuid.has(edge.target.uuid))
+    .map((edge) => ({ id: references.getOrCreateRef(edge), edge }));
+  const snapshot = buildLiveGraphLayoutSnapshot(nodeItems, edgeItems, "horizontal");
+  const evaluation = evaluateGraphLayout(
+    snapshot.layoutNodes,
+    snapshot.layoutEdges,
+    snapshot.positions,
+    snapshot.options,
+  );
+  return {
+    structured: {
+      projectId: project.id,
+      scope: input.refs ? "refs" : "all",
+      lineStyle: getGraphLineStyle(),
+      labelMode: snapshot.labelMode,
+      nodeCount: nodeItems.length,
+      edgeCount: snapshot.layoutEdges.length,
+      labelCount: snapshot.labelCount,
+      ignoredSelfLoopCount: snapshot.ignoredSelfLoopCount,
+      metrics: toGraphLayoutMetrics(evaluation),
+      conflicts: {
+        nodeOverlaps: evaluation.nodeOverlaps,
+        labelLabelOverlaps: evaluation.labelLabelOverlaps,
+        labelNodeOverlaps: evaluation.labelNodeOverlaps,
+        edgeCrossings: evaluation.edgeCrossings,
+        edgeLabelCrossings: evaluation.edgeLabelCrossings,
+        edgeNodeIntersections: evaluation.edgeNodeIntersections,
+      },
+    },
+  };
+}
+
 async function executeCustomToolWithReferences(
   project: Project,
   name: string,
@@ -432,6 +980,12 @@ async function executeCustomToolWithReferences(
   const projectId = project.id;
 
   switch (name) {
+    case "create_graph":
+      return executeCreateGraph(project, input, references, signal);
+    case "layout_graph":
+      return executeLayoutGraph(project, input, references);
+    case "check_layout":
+      return executeCheckLayout(project, input, references);
     case "focus_objects": {
       const objects: StageObject[] = input.refs.map((ref: string) => references.resolve(ref));
       const rectangle = Rectangle.getBoundingRectangle(objects.map((object) => object.collisionBox.getRectangle()));
@@ -730,6 +1284,9 @@ async function exportImage(project: Project, input: any, signal: AbortSignal): P
 }
 
 const CUSTOM_TOOLS_WITH_REFERENCES = new Set([
+  "create_graph",
+  "layout_graph",
+  "check_layout",
   "focus_objects",
   "create_section",
   "move_nodes",
@@ -988,7 +1545,15 @@ async function handleDesktopMcpInvocation(payload: DesktopMcpInvocation) {
   invocationControllers.set(payload.requestId, controller);
   let response: DesktopMcpResponse;
   try {
-    if (payload.operation === "tools/list") {
+    if (Settings.aiDesktopMcpEnabled === false) {
+      response = {
+        ok: false,
+        error: {
+          code: "DESKTOP_MCP_DISABLED",
+          message: "桌面端 MCP 已在设置中停用。请在 Project Graph 的 AI → MCP 设置中重新启用。",
+        },
+      };
+    } else if (payload.operation === "tools/list") {
       response = { ok: true, value: { tools: createDesktopMcpToolList() } };
     } else if (payload.operation === "tools/call" && payload.toolName) {
       response = {

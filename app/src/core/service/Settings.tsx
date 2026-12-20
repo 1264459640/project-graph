@@ -133,6 +133,7 @@ export const settingsSchema = z.object({
   aiContextWindow: z.number().int().nonnegative().default(0),
   aiShowTokenCount: z.boolean().default(false),
   aiAutoApproveMcpTools: z.boolean().default(false),
+  aiDesktopMcpEnabled: z.boolean().default(true),
   mouseRightDragBackground: z.union([z.literal("cut"), z.literal("moveCamera")]).default("cut"),
   enableSpaceKeyMouseLeftDrag: z.boolean().default(true),
   enableDragAutoAlign: z.boolean().default(false),
@@ -806,6 +807,7 @@ export const settingsSchema = z.object({
         children: [
           { type: "item", id: "openAIPanel", icon: "ExternalLink" },
           { type: "item", id: "openAITools", icon: "Wrench" },
+          { type: "item", id: "openMCPSettings", icon: "Plug" },
         ],
       },
       {

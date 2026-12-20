@@ -1153,6 +1153,10 @@ settings:
     title: Setujui alat MCP secara otomatis
     description: |
       Jika diaktifkan, alat MCP dapat dijalankan tanpa persetujuan manual. Peluncuran pertama proses stdio lokal tetap memerlukan konfirmasi terpisah.
+  aiDesktopMcpEnabled:
+    title: Aktifkan server MCP desktop
+    description: |
+      Izinkan klien AI eksternal membaca dan mengoperasikan proyek Project Graph yang sedang terbuka melalui MCP lokal.
   textIntegerLocationAndSizeRender:
     title: Render Posisi dan Ukuran Bilangan Bulat Teks
     description: |
@@ -1634,6 +1638,9 @@ controlSettingsGroup:
   openAITools:
     title: Open AI Tools
     description: Open the AI tools window
+  openMCPSettings:
+    title: Pengaturan MCP
+    description: Atur dan kelola server MCP
   openAboutWindow:
     title: About Window
     description: Open the About Project Graph window

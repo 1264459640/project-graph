@@ -81,6 +81,39 @@ const projectSelectionOutput = {
   projectId: z.string(),
   selectedCount: z.number().int().nonnegative(),
 };
+const graphColorSchema = z
+  .tuple([z.number().min(0).max(255), z.number().min(0).max(255), z.number().min(0).max(255), z.number().min(0).max(1)])
+  .describe("[R,G,B,A]，RGB 为 0~255，A 为 0~1；省略时使用透明色");
+const graphLabelModeSchema = z.enum(["bezier", "straight"]);
+const graphLayoutStrategySchema = z.enum(["auto", "layered", "circular", "force"]);
+const graphLayoutResolvedStrategySchema = z.enum(["layered", "circular", "force"]);
+const graphLayoutDirectionSchema = z.enum(["horizontal", "vertical"]);
+const graphLineStyleSchema = z.enum(["straight", "bezier", "vertical"]);
+const graphLayoutMetricsSchema = z.object({
+  nodeOverlapCount: z.number().int().nonnegative(),
+  labelLabelOverlapCount: z.number().int().nonnegative(),
+  labelNodeOverlapCount: z.number().int().nonnegative(),
+  edgeCrossingCount: z.number().int().nonnegative(),
+  edgeLabelCrossingCount: z.number().int().nonnegative(),
+  edgeNodeIntersectionCount: z.number().int().nonnegative(),
+  width: z.number().nonnegative(),
+  height: z.number().nonnegative(),
+  area: z.number().nonnegative(),
+});
+const graphLayoutBoundsSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().nonnegative(),
+  height: z.number().nonnegative(),
+});
+const graphLayoutConflictsSchema = z.object({
+  nodeOverlaps: z.array(z.tuple([nodeRefSchema, nodeRefSchema])),
+  labelLabelOverlaps: z.array(z.tuple([edgeRefSchema, edgeRefSchema])),
+  labelNodeOverlaps: z.array(z.tuple([edgeRefSchema, nodeRefSchema])),
+  edgeCrossings: z.array(z.tuple([edgeRefSchema, edgeRefSchema])),
+  edgeLabelCrossings: z.array(z.tuple([edgeRefSchema, edgeRefSchema])),
+  edgeNodeIntersections: z.array(z.tuple([edgeRefSchema, nodeRefSchema])),
+});
 
 export type CustomDesktopMcpToolDefinition = Readonly<{
   name: string;
@@ -527,6 +560,148 @@ export const customDesktopMcpToolCatalog: readonly CustomDesktopMcpToolDefinitio
       text: z.string(),
       valid: z.boolean(),
       issueCount: z.number().int().nonnegative(),
+    }),
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  defineCustomTool({
+    name: "create_graph",
+    title: "创建并自动布局图结构",
+    description:
+      "一次调用创建 TextNode 与带标签的有向连线，并直接按真实文字尺寸、贝塞尔标签位置与多重边偏移计算布局。strategy=auto 会对比横向/纵向分层、环形与确定性力导向：对不超过 12 个节点的带环图，若环形排布不存在重叠与标签压线且交叉数接近最优，则优先保留规整的环形结构；其余情况优先消除重叠与压线，再减少边交叉与面积。新图自动放在当前视野中心并避开既有对象。默认使用与背景高对比的连线与标签颜色。可附带 Section 标题把整张图打包为一个原生分组。",
+    inputSchema: z
+      .object({
+        nodes: z
+          .array(
+            z
+              .object({
+                key: z.string().min(1).max(80).describe("本次调用内唯一的节点键，用于连线引用"),
+                text: z.string().min(1).max(500).describe("节点文字"),
+                color: graphColorSchema.optional(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(200)
+          .refine((nodes) => new Set(nodes.map(({ key }) => key)).size === nodes.length, "节点 key 不能重复"),
+        edges: z
+          .array(
+            z
+              .object({
+                source: z.string().min(1).max(80).describe("源节点 key"),
+                target: z.string().min(1).max(80).describe("目标节点 key"),
+                text: z.string().max(200).optional().describe("边标签文字；省略或空字符串表示无标签"),
+              })
+              .strict(),
+          )
+          .max(2000)
+          .default([]),
+        strategy: graphLayoutStrategySchema
+          .default("auto")
+          .describe("auto 自动比较横纵分层、环形和力导向；layered 分层；circular 环形；force 确定性力导向"),
+        direction: graphLayoutDirectionSchema.default("horizontal").describe("分层布局方向，其他策略忽略此参数"),
+        edgeColor: graphColorSchema.optional().describe("连线与边标签颜色；省略时按当前背景自动选择高对比颜色"),
+        sectionTitle: z.string().min(1).max(500).optional().describe("提供时把新图打包为一个 Section 并命名"),
+      })
+      .strict(),
+    outputSchema: z.object({
+      projectId: z.string(),
+      requestedStrategy: graphLayoutStrategySchema,
+      strategy: graphLayoutResolvedStrategySchema,
+      direction: graphLayoutDirectionSchema,
+      labelMode: graphLabelModeSchema,
+      nodes: z.array(
+        z.object({
+          key: z.string(),
+          ref: nodeRefSchema,
+          x: z.number(),
+          y: z.number(),
+          width: z.number().nonnegative(),
+          height: z.number().nonnegative(),
+        }),
+      ),
+      edges: z.array(
+        z.object({
+          ref: edgeRefSchema,
+          sourceKey: z.string(),
+          targetKey: z.string(),
+          text: z.string(),
+        }),
+      ),
+      sectionRef: nodeRefSchema.nullable(),
+      metrics: graphLayoutMetricsSchema,
+      bounds: graphLayoutBoundsSchema,
+    }),
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  }),
+  defineCustomTool({
+    name: "layout_graph",
+    title: "自动重排图结构",
+    description:
+      "对同一层级的一组现有节点及两端都在范围内的 LineEdge 重新计算布局，沿用当前线型、真实节点尺寸、边标签尺寸与多重边偏移，并把整组放到当前视野中避免与相邻对象重叠的位置。auto 会同时比较横向与纵向分层、环形与确定性力导向：对不超过 12 个节点的带环图，若环形排布不存在重叠与标签压线且交叉数接近最优，则优先保留规整的环形结构。只记录一个撤销步骤；锁定分组中的对象、Section 或跨分组节点会被拒绝。",
+    inputSchema: z
+      .object({
+        refs: z
+          .array(nodeRefSchema)
+          .min(1)
+          .max(200)
+          .refine((refs) => new Set(refs).size === refs.length, "节点引用不能重复")
+          .describe("要重排的节点引用；节点必须位于同一直属 Section 层级"),
+        strategy: graphLayoutStrategySchema.default("auto").describe("布局策略；默认自动比较三种策略"),
+        direction: graphLayoutDirectionSchema.default("horizontal").describe("分层布局方向，其他策略忽略此参数"),
+      })
+      .strict(),
+    outputSchema: z.object({
+      projectId: z.string(),
+      requestedStrategy: graphLayoutStrategySchema,
+      strategy: graphLayoutResolvedStrategySchema,
+      direction: graphLayoutDirectionSchema,
+      labelMode: graphLabelModeSchema,
+      nodeCount: z.number().int().nonnegative(),
+      edgeCount: z.number().int().nonnegative(),
+      ignoredSelfLoopCount: z.number().int().nonnegative(),
+      movedCount: z.number().int().nonnegative(),
+      before: graphLayoutMetricsSchema,
+      after: graphLayoutMetricsSchema,
+      bounds: graphLayoutBoundsSchema,
+    }),
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  defineCustomTool({
+    name: "check_layout",
+    title: "检查布局几何质量",
+    description:
+      "只读检查一组节点及内部 LineEdge 的实时布局质量：按当前 lineStyle 采样真实连线路径，计算标签中心（bezier 使用对称贝塞尔中点，straight/vertical 使用线段或偏移中点），并为标签预留 12px 安全边距。返回节点重叠、标签-标签重叠、标签-节点重叠、标签压到其他连线、连线穿过无关节点、边交叉与包围框指标及冲突引用；省略 refs 时检查全工程非 Section 节点。",
+    inputSchema: z
+      .object({
+        refs: z
+          .array(nodeRefSchema)
+          .min(1)
+          .max(200)
+          .refine((refs) => new Set(refs).size === refs.length, "节点引用不能重复")
+          .optional()
+          .describe("要检查的节点引用；省略时检查全工程所有非 Section 节点"),
+      })
+      .strict(),
+    outputSchema: z.object({
+      projectId: z.string(),
+      scope: z.enum(["all", "refs"]),
+      lineStyle: graphLineStyleSchema,
+      labelMode: graphLabelModeSchema,
+      nodeCount: z.number().int().nonnegative(),
+      edgeCount: z.number().int().nonnegative(),
+      labelCount: z.number().int().nonnegative(),
+      ignoredSelfLoopCount: z.number().int().nonnegative(),
+      metrics: graphLayoutMetricsSchema,
+      conflicts: graphLayoutConflictsSchema,
     }),
     readOnlyHint: true,
     destructiveHint: false,
