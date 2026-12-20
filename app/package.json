@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "assistant": "tsx ./src/cli/CanvasAssistantCli.ts",
     "materialize:cli": "tsx ./scripts/materialize-cli.ts",
     "type-check": "tsc --noEmit",
     "preview": "vite preview",

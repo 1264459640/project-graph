@@ -63,6 +63,7 @@ Rust 主要负责本地文件等系统能力；绝大部分业务逻辑在前端
 具体工作流见 `.agents/skills/`：
 
 - `type-check` — TypeScript 类型检查（**改代码后用这个，不要 build**）
+- `canvas-assistant` — 画布助手接口、画笔/思维导图与协作房间操作流程
 - `create-keybind` — 新增/修改快捷键
 - `create-setting-item` — 新增/修改设置项
 - `shadcn` / `ui` — UI 组件
