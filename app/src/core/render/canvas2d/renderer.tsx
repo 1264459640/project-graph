@@ -133,7 +133,11 @@ export class Renderer {
       if (!Number.isFinite(minX) || !Number.isFinite(minY)) continue;
       const labelView = this.transformWorld2View(new Vector(minX, minY));
       if (labelView.x < -200 || labelView.y < 20 || labelView.x > this.w + 200 || labelView.y > this.h + 40) continue;
-      const label = `${preview.name} 正在移动`;
+      const label = i18next.t("collaboration.moving", {
+        ns: "renderer",
+        name: preview.name,
+        defaultValue: `${preview.name} 正在移动`,
+      });
       ctx.save();
       ctx.font = "12px sans-serif";
       ctx.textBaseline = "middle";

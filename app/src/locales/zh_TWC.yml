@@ -1223,6 +1223,8 @@ renderer:
   rectangleSelect:
     intersect: 碰撞框選
     contain: 完全覆蓋框選
+  collaboration:
+    moving: "{{name}} 正在移動"
 
 effects:
   CircleChangeRadiusEffect:

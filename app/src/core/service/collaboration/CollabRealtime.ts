@@ -29,10 +29,7 @@ export function normalizeMovePreviewItems(items: readonly MovePreviewRect[]): Mo
   return result;
 }
 
-/**
- * 尾帧节流：间隔内只保留最新值，到点发送最后一份数据。
- * 用于光标、视口和拖拽预览，避免高频事件丢尾帧或刷爆连接。
- */
+/** 间隔内只保留最新值并在到点发送，避免高频事件丢尾帧或刷爆连接。 */
 export class LatestThrottle<T> {
   private hasLatest = false;
   private latest!: T;

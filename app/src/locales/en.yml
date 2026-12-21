@@ -1149,6 +1149,8 @@ renderer:
   rectangleSelect:
     intersect: Intersection Select
     contain: Contain Select
+  collaboration:
+    moving: "{{name}} is moving"
 
 plugins:
   welcome:
