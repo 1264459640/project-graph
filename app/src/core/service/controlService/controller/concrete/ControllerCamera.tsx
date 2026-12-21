@@ -5,12 +5,17 @@
 import { Settings } from "@/core/service/Settings";
 import { Camera } from "@/core/stage/Camera";
 import { ControllerClass } from "@/core/service/controlService/controller/ControllerClass";
+import { getRawWheelDelta } from "@/core/service/controlService/controller/ControllerInput";
 import { ControllerCameraMac } from "@/core/service/controlService/controller/concrete/ControllerCamera/mac";
 import { MouseTipFeedbackEffect } from "@/core/service/feedbackService/effectEngine/concrete/MouseTipFeedbackEffect";
 import { CursorNameEnum } from "@/types/cursors";
 import { openBrowserOrFileByEntity } from "@/utils/externalOpen";
 import { isIpad, isMac } from "@/utils/platform";
 import { Vector } from "@graphif/data-structures";
+
+const WHEEL_GESTURE_TIMEOUT = 250;
+const FRACTIONAL_MOUSE_WHEEL_THRESHOLD = 20;
+const INTEGER_MOUSE_WHEEL_THRESHOLD = 80;
 
 /**
  *
@@ -180,8 +185,14 @@ export class ControllerCameraClass extends ControllerClass {
       if (Settings.enableWindowsTouchPad) this.handleTouchPadPinch(event);
       return;
     }
-    // 禁用触控板在这里的滚动
-    const isUsingTouchPad = !this.isMouseWheel(event);
+    const modifierWheelUsesMousePath =
+      !isMac &&
+      !isIpad &&
+      (event.ctrlKey ||
+        event.metaKey ||
+        this.project.controller.pressingKeySet.has("control") ||
+        this.project.controller.pressingKeySet.has("meta"));
+    const isUsingTouchPad = !modifierWheelUsesMousePath && this.shouldUseTouchPad(event);
     if (!Settings.enableWindowsTouchPad) {
       if (isUsingTouchPad) {
         // 禁止使用触摸板
@@ -231,6 +242,7 @@ export class ControllerCameraClass extends ControllerClass {
     this.previousTouchDistance = 0;
     this.previousWheelPinchPoint = null;
     this.wheelGesture = null;
+    this.lastWheelEventTime = 0;
     this.isUsingMouseGrabMove = false;
     this.dragButton = null;
     this.isPreGrabbingWhenSpace = false;
@@ -547,35 +559,48 @@ export class ControllerCameraClass extends ControllerClass {
   private wheelGesture: "mouse" | "touchpad" | null = null;
   private lastWheelEventTime = 0;
 
+  private shouldUseTouchPad(event: WheelEvent): boolean {
+    if (isIpad || isMac) {
+      return !this.mac.isMouseWheel(event);
+    }
+    if (Settings.windowsWheelDeviceMode === "mouse") {
+      this.clearWheelGesture();
+      return false;
+    }
+    if (Settings.windowsWheelDeviceMode === "touchpad") {
+      this.clearWheelGesture();
+      return true;
+    }
+    return !this.isMouseWheel(event);
+  }
+
+  private clearWheelGesture() {
+    this.wheelGesture = null;
+    this.lastWheelEventTime = 0;
+  }
+
+  private classifyWheel(event: WheelEvent): "mouse" | "touchpad" {
+    const raw = getRawWheelDelta(event);
+    if (raw.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) {
+      return "mouse";
+    }
+    if (raw.deltaX !== 0 && raw.deltaY !== 0) {
+      return "touchpad";
+    }
+    const magnitude = Math.max(Math.abs(raw.deltaX), Math.abs(raw.deltaY));
+    const fractional = !Number.isInteger(raw.deltaX) || !Number.isInteger(raw.deltaY);
+    const threshold = fractional ? FRACTIONAL_MOUSE_WHEEL_THRESHOLD : INTEGER_MOUSE_WHEEL_THRESHOLD;
+    return magnitude >= threshold ? "mouse" : "touchpad";
+  }
+
   private isMouseWheel(event: WheelEvent): boolean {
     if (isIpad || isMac) {
       return this.mac.isMouseWheel(event);
     }
 
     const now = event.timeStamp;
-    if (event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) {
-      this.wheelGesture = "mouse";
-      this.lastWheelEventTime = now;
-      return true;
-    }
-    // 斜向的像素滚动可以确认触控板，覆盖首帧大位移造成的滚轮误判。
-    if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && event.deltaX !== 0 && event.deltaY !== 0) {
-      this.wheelGesture = "touchpad";
-    }
-    if (this.wheelGesture === null || now - this.lastWheelEventTime > 250) {
-      // WheelEvent 不提供设备类型；优先把纵向整数像素滚动视为鼠标滚轮，
-      // 避免高精度/静音鼠标的小 delta 滚轮被误判为触控板导致只平移不缩放。
-      const discrete = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL;
-      const diagonal = event.deltaX !== 0 && event.deltaY !== 0;
-      const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY));
-      const fractional = !Number.isInteger(event.deltaX) || !Number.isInteger(event.deltaY);
-      if (discrete || (!diagonal && !fractional && magnitude >= 20)) {
-        this.wheelGesture = "mouse";
-      } else if (diagonal || fractional || magnitude < 20) {
-        this.wheelGesture = "touchpad";
-      } else {
-        this.wheelGesture = "mouse";
-      }
+    if (this.wheelGesture === null || now - this.lastWheelEventTime > WHEEL_GESTURE_TIMEOUT) {
+      this.wheelGesture = this.classifyWheel(event);
     }
     this.lastWheelEventTime = now;
     return this.wheelGesture === "mouse";

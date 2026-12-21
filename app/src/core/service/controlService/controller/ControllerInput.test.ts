@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Vector } from "@graphif/data-structures";
-import { ControllerInput } from "./ControllerInput";
+import { ControllerInput, getRawWheelDelta } from "./ControllerInput";
 
 beforeEach(() => {
   vi.stubGlobal("window", new EventTarget());
@@ -144,8 +144,18 @@ describe("unified canvas input", () => {
     element.dispatchEvent(pan);
     expect(pan.defaultPrevented).toBe(true);
     expect(handlers.wheel).toHaveBeenLastCalledWith(expect.objectContaining({ deltaX: 10, deltaY: 20 }));
+    expect(getRawWheelDelta(handlers.wheel.mock.lastCall![0])).toEqual({
+      deltaX: 20,
+      deltaY: 40,
+      deltaMode: 0,
+    });
     element.dispatchEvent(wheel(true));
     expect(handlers.wheel).toHaveBeenLastCalledWith(expect.objectContaining({ deltaX: 20, deltaY: 40 }));
+    expect(getRawWheelDelta(handlers.wheel.mock.lastCall![0])).toEqual({
+      deltaX: 20,
+      deltaY: 40,
+      deltaMode: 0,
+    });
     input.dispose();
   });
   it("ignores a release after cancellation and recovers when the button state is lost", () => {

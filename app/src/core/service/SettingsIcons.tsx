@@ -141,6 +141,7 @@ export const settingsIcons = {
   mouseSideWheelMode: Grab,
   macMouseWheelIsSmoothed: Mouse,
   enableWindowsTouchPad: Hand,
+  windowsWheelDeviceMode: Mouse,
   macTrackpadAndMouseWheelDifference: Hand,
   macTrackpadScaleSensitivity: HandMetal,
   macEnableControlToCut: ChevronUp,

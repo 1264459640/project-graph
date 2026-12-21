@@ -955,6 +955,16 @@ settings:
       Dalam sistem Windows, gerakan dua jari atas bawah akan dikenali sebagai event roda.
       Gerakan dua jari kiri kanan akan dikenali sebagai event gulir roda horizontal mouse.
       Jika Anda menggunakan laptop dan mouse eksternal, disarankan menonaktifkan opsi ini.
+  windowsWheelDeviceMode:
+    title: Deteksi Perangkat Roda Gulir Windows
+    description: |
+      Event roda gulir Windows tidak menyertakan jenis perangkat. Deteksi otomatis akan mengutamakan geser dua jari pada touchpad.
+      Jika roda gulir mouse berpresisi tinggi salah dikenali sebagai touchpad, Anda dapat beralih ke "Selalu anggap sebagai roda gulir mouse".
+      Cubit dan Ctrl+roda gulir selalu melakukan zoom.
+    options:
+      auto: Deteksi Otomatis
+      mouse: Selalu Anggap sebagai Roda Gulir Mouse
+      touchpad: Selalu Anggap sebagai Touchpad
   macTrackpadAndMouseWheelDifference:
     title: Logika Pembedaan Touchpad dan Roda Mouse MacBook
     description:
