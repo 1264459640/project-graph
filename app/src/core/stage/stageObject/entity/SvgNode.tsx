@@ -27,6 +27,9 @@ export class SvgNode extends ConnectableEntity implements ResizeAble {
 
   originalSize: Vector = Vector.getZero();
   image: HTMLImageElement = new Image();
+  private objectUrl: string | null = null;
+  private loadedAttachmentId: string | null = null;
+  private disposed = false;
 
   constructor(
     protected readonly project: Project,
@@ -46,20 +49,43 @@ export class SvgNode extends ConnectableEntity implements ResizeAble {
     this.attachmentId = attachmentId;
     this.collisionBox = collisionBox;
     this.color = color;
+    this.ensureLoaded();
+  }
 
-    const blob = project.attachments.get(attachmentId);
-    if (!blob) {
-      return;
-    }
+  ensureLoaded(): void {
+    if (this.disposed) return;
+    const blob = this.project.attachments.get(this.attachmentId);
+    if (!blob) return;
+    if (this.loadedAttachmentId === this.attachmentId && this.objectUrl) return;
+    this.releaseObjectUrl();
     const url = URL.createObjectURL(blob);
-    this.image = new Image();
-    this.image.src = url;
-    this.image.onload = () => {
-      this.originalSize = new Vector(this.image.naturalWidth, this.image.naturalHeight);
+    this.objectUrl = url;
+    this.loadedAttachmentId = this.attachmentId;
+    const image = new Image();
+    this.image = image;
+    image.onload = () => {
+      if (this.disposed || this.image !== image) return;
+      this.originalSize = new Vector(image.naturalWidth, image.naturalHeight);
       this.collisionBox = new CollisionBox([
         new Rectangle(this.collisionBox.getRectangle().location, this.originalSize.multiply(this.scale)),
       ]);
+      this.updateFatherSectionByMove();
+      this.project.loop();
     };
+    image.src = url;
+  }
+
+  private releaseObjectUrl(): void {
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+    this.loadedAttachmentId = null;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.releaseObjectUrl();
   }
 
   public get geometryCenter(): Vector {
@@ -101,11 +127,8 @@ export class SvgNode extends ConnectableEntity implements ResizeAble {
    * 并将修改后的SVG内容保存到project.attachments中，实现持久化存储
    */
   async changeColor(newColor: Color, mode: "fill" | "stroke" = "fill") {
-    // 先释放原来的objecturl
-    URL.revokeObjectURL(this.image.src);
     this.color = newColor;
     const hexColor = newColor.toHexStringWithoutAlpha();
-    // 先转换回svg代码
     const svgCode = await this.project.attachments.get(this.attachmentId)?.text();
     if (!svgCode) {
       return;
@@ -118,19 +141,11 @@ export class SvgNode extends ConnectableEntity implements ResizeAble {
       // 替换所有stroke="xxxx"格式为stroke="新颜色"
       newSvgCode = svgCode.replace(/stroke="[^"]*"/g, `stroke="${hexColor}"`);
     }
-    // 创建新的Blob
     const newBlob = new Blob([newSvgCode], { type: "image/svg+xml" });
-
-    // 将修改后的SVG内容保存到project.attachments中，实现持久化存储
     const newAttachmentId = this.project.addAttachment(newBlob);
-    // 更新当前节点的attachmentId
     this.attachmentId = newAttachmentId;
-
-    // 重新创建image对象
-    const newUrl = URL.createObjectURL(newBlob);
-    this.image = new Image();
-    this.image.src = newUrl;
-    // 因为只是改了颜色所以不用重新计算大小
+    this.loadedAttachmentId = null;
+    this.ensureLoaded();
   }
 
   /**
