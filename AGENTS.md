@@ -58,7 +58,7 @@ Rust 主要负责本地文件等系统能力；绝大部分业务逻辑在前端
 - `@graphif/data-structures` — 可序列化数据结构
 - `extprg` / `extprg-types` / `create-extprg` — 扩展工具链与类型
 
-### Agent skills
+### Repository skills
 
 具体工作流见 `.agents/skills/`：
 
@@ -112,6 +112,20 @@ Rust 主要负责本地文件等系统能力；绝大部分业务逻辑在前端
 - **依赖 API / 用法**：禁止用 shell 在 `node_modules` 里搜索、翻源码或类型定义。需要了解第三方库时，读取该项目的官方文档（优先 `llms.txt`，例如 `https://<pkg-docs>/llms.txt`），或使用已有 skill；不要 `grep` / `find` / `cat` `node_modules/**`。
 - **实现方式**：禁止用 `python`、`python3`、`node -e`、`node --eval`、内联 shell 脚本等做文本处理或批量改文件。应直接用读/写/编辑文件的工具（Read / Write / Edit 等）完成；需要多文件改动时逐个编辑，不要写临时脚本。
 - **构建**：禁止 build（见上）；验证用 type-check skill。
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `1264459640/project-graph`; PRs are not a request surface. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage roles use the default label strings. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: read root `GLOSSARY.md` and `docs/adr/` when present. See `docs/agents/domain.md`.
 
 ## Commit Message
 
