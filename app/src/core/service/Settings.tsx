@@ -169,6 +169,7 @@ export const settingsSchema = z.object({
     .default("cameraMoveToMouse"),
   macMouseWheelIsSmoothed: z.boolean().default(false),
   enableWindowsTouchPad: z.boolean().default(true),
+  windowsWheelDeviceMode: z.union([z.literal("auto"), z.literal("mouse"), z.literal("touchpad")]).default("auto"),
   autoAdjustLineEndpointsByMouseTrack: z.boolean().default(true),
   autoAdjustLineEndpointsWhenRightDragToBlank: z.boolean().default(true),
   macTrackpadAndMouseWheelDifference: z

@@ -983,6 +983,16 @@ settings:
       在windows系統中，雙指上下移動會被識別為滾輪事件。
       雙指左右移動會被識別成鼠標橫向滾輪的滾動事件。
       如果您是筆記本操作並使用外部鼠標，建議關閉此選項。
+  windowsWheelDeviceMode:
+    title: Windows 滾輪設備識別
+    description: |
+      Windows 滾輪事件不包含設備類型，自動識別會優先保留觸控板雙指平移。
+      如果高精度鼠標滾輪被誤判為觸控板，可切換為“始終按鼠標滾輪”。
+      捏合和 Ctrl+滾輪始終縮放。
+    options:
+      auto: 自動識別
+      mouse: 始終按鼠標滾輪
+      touchpad: 始終按觸控板
   macTrackpadAndMouseWheelDifference:
     title: macbook 的觸摸版與鼠標滾輪區分邏輯
     description:

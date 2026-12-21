@@ -703,6 +703,16 @@ settings:
       On Windows systems, two-finger up and down movements are recognized as scroll wheel events.
       Two-finger left and right movements are recognized as horizontal scroll wheel events.
       If you are using an external mouse with a laptop, it is recommended to disable this option.
+  windowsWheelDeviceMode:
+    title: Windows Wheel Device Detection
+    description: |
+      Windows wheel events do not include the device type. Automatic detection prioritizes preserving touchpad two-finger panning.
+      If a high-precision mouse wheel is misidentified as a touchpad, switch to "Always treat as mouse wheel".
+      Pinch and Ctrl+wheel always zoom.
+    options:
+      auto: Auto Detect
+      mouse: Always Treat as Mouse Wheel
+      touchpad: Always Treat as Touchpad
   mouseWheelMode:
     title: Mouse Wheel Mode
     options:

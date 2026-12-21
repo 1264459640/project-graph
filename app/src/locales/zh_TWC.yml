@@ -978,6 +978,16 @@ settings:
       雙指左右移動會被辨識成滑鼠橫向滾輪的捲動事件。
 
       如果您是筆記型電腦操作並使用外接滑鼠，建議關閉此選項。'
+  windowsWheelDeviceMode:
+    title: Windows 滾輪裝置識別
+    description: |
+      Windows 滾輪事件不包含裝置類型，自動辨識會優先保留觸控板雙指平移。
+      如果高精度滑鼠滾輪被誤判為觸控板，可切換為「始終按滑鼠滾輪」。
+      捏合與 Ctrl+滾輪始終縮放。
+    options:
+      auto: 自動辨識
+      mouse: 始終按滑鼠滾輪
+      touchpad: 始終按觸控板
   macTrackpadAndMouseWheelDifference:
     title: macbook 的觸控板與滑鼠滾輪區分邏輯
     description: 有的macbook滑鼠滾輪是整數，觸控板是小數，有的則相反 您需要根據實際情況選擇一下區分邏輯 區分方法可點擊7次關於介面的軟體logo進入“測試介面”後，滑動滾輪和觸控板查看數據回饋

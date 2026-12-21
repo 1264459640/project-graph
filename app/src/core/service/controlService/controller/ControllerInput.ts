@@ -1,5 +1,23 @@
 import { Vector } from "@graphif/data-structures";
 
+export interface RawWheelDelta {
+  deltaX: number;
+  deltaY: number;
+  deltaMode: number;
+}
+
+const rawWheelDeltas = new WeakMap<WheelEvent, RawWheelDelta>();
+
+export function getRawWheelDelta(event: WheelEvent): RawWheelDelta {
+  return (
+    rawWheelDeltas.get(event) ?? {
+      deltaX: event.deltaX,
+      deltaY: event.deltaY,
+      deltaMode: event.deltaMode,
+    }
+  );
+}
+
 export interface ControllerInputHandlers {
   down(event: PointerEvent): void;
   move(event: PointerEvent): void;
@@ -41,7 +59,7 @@ export class ControllerInput {
       "deltaMode" in event && event.deltaMode === 0 && !event.ctrlKey
         ? this.clientToView(event.deltaX, event.deltaY).subtract(this.clientToView(0, 0))
         : null;
-    return new Proxy(event, {
+    const viewEvent = new Proxy(event, {
       get(target, property) {
         if (property === "clientX") return point.x;
         if (property === "clientY") return point.y;
@@ -50,7 +68,15 @@ export class ControllerInput {
         const value = Reflect.get(target, property, target);
         return typeof value === "function" ? value.bind(target) : value;
       },
-    });
+    }) as T;
+    if ("deltaMode" in event) {
+      rawWheelDeltas.set(viewEvent as WheelEvent, {
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+      });
+    }
+    return viewEvent;
   }
 
   private down(event: PointerEvent) {
