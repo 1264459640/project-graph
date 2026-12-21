@@ -81,7 +81,22 @@ export type DesktopMcpStatus = {
   running: boolean;
   url: string;
   error?: string | null;
+  errorCode?: string | null;
 };
+
+export function getDesktopMcpStatusErrorKey(status: DesktopMcpStatus | undefined): string | undefined {
+  if (!status?.error) return undefined;
+  switch (status.errorCode) {
+    case "PORT_CONFLICT":
+      return "errors.portConflict";
+    case "SERVER_STOPPED":
+      return "errors.serverStopped";
+    case "STATUS_UNAVAILABLE":
+      return "errors.statusUnavailable";
+    default:
+      return "errors.unknown";
+  }
+}
 
 type McpContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
@@ -376,6 +391,97 @@ function resolveEdgeObject(references: AIObjectReferenceRegistry, ref: string) {
     throw new DesktopMcpRuntimeError("WRONG_OBJECT_TYPE", `引用 ${ref} 不是连线。`);
   }
   return object;
+}
+
+type LockedTarget = {
+  ref: string;
+  object: StageObject;
+};
+
+function assertUnlockedTargets(project: Project, targets: LockedTarget[], action: string) {
+  const locked = targets.find(({ object }) => project.sectionMethods.isObjectBeLockedBySection(object));
+  if (!locked) return;
+  throw new DesktopMcpRuntimeError("OBJECT_LOCKED", `引用 ${locked.ref} 位于锁定的 Section 中，不能${action}。`);
+}
+
+function assertBuiltInToolTargetsUnlocked(
+  project: Project,
+  name: string,
+  input: any,
+  references: AIObjectReferenceRegistry,
+) {
+  const targets: LockedTarget[] = [];
+  const seenObjects = new Set<StageObject>();
+  const associations = project.stageManager.getAssociations();
+  const addTarget = (ref: string, object: StageObject) => {
+    if (seenObjects.has(object)) return;
+    seenObjects.add(object);
+    targets.push({ ref, object });
+  };
+  const addRef = (ref: string, expectedKind?: "node" | "edge") => {
+    addTarget(ref, references.resolve(ref, expectedKind));
+  };
+  const addDeletionTarget = (entity: Entity) => {
+    if (seenObjects.has(entity)) return;
+    addTarget(references.getOrCreateRef(entity), entity);
+    if (entity instanceof Section) {
+      for (const child of entity.children) addDeletionTarget(child);
+    }
+    for (const association of associations) {
+      if (association.associationList.includes(entity)) {
+        addTarget(references.getOrCreateRef(association), association);
+      }
+    }
+  };
+
+  switch (name) {
+    case "delete_node":
+      addDeletionTarget(references.resolve(input.ref, "node") as Entity);
+      break;
+    case "delete_nodes":
+      for (const ref of input.refs) addDeletionTarget(references.resolve(ref, "node") as Entity);
+      break;
+    case "delete_selected_nodes":
+      for (const entity of project.stageManager.getSelectedEntities()) addDeletionTarget(entity);
+      break;
+    case "delete_all_nodes":
+      for (const object of project.stage) {
+        addTarget(references.getOrCreateRef(object), object);
+      }
+      break;
+    case "edit_text_node":
+    case "edit_image_node":
+    case "expand_node_tree_from_node":
+    case "breadth_expand_node":
+    case "depth_expand_node":
+      addRef(input.ref, "node");
+      break;
+    case "auto_layout_dag":
+      for (const ref of input.refs) addRef(ref, "node");
+      break;
+    case "batch_change_color":
+      for (const ref of input.refs) addRef(ref);
+      break;
+    case "change_edge_text":
+      addRef(input.edgeRef, "edge");
+      break;
+    case "create_edges":
+      for (const edge of input.edges) {
+        addRef(edge.sourceRef, "node");
+        addRef(edge.targetRef, "node");
+      }
+      break;
+    case "sort_selected_nodes_by_x":
+    case "sort_selected_nodes_by_y":
+      for (const entity of project.stageManager.getSelectedEntities().filter((entity) => entity instanceof TextNode)) {
+        addTarget(references.getOrCreateRef(entity), entity);
+      }
+      break;
+    default:
+      return;
+  }
+
+  assertUnlockedTargets(project, targets, "修改");
 }
 
 function getSelectionRectangle(project: Project): Rectangle {
@@ -1009,6 +1115,11 @@ async function executeCustomToolWithReferences(
           "没有可装入分组的节点；请提供非 Section 节点引用，或在当前工程中选中可打包节点。",
         );
       }
+      assertUnlockedTargets(
+        project,
+        entities.map((entity) => ({ ref: references.getOrCreateRef(entity), object: entity })),
+        "重新分组",
+      );
       const section = await project.sectionPackManager.packEntityToSection(entities);
       if (!section) {
         throw new DesktopMcpRuntimeError("SECTION_CREATION_FAILED", "原生分组打包未完成；请确认节点位于同一分组层级。");
@@ -1090,7 +1201,12 @@ async function executeCustomToolWithReferences(
       };
     }
     case "create_undirected_edge": {
-      const entities = input.refs.map((ref: string) => resolveConnectableObject(references, ref));
+      const entities: ConnectableEntity[] = input.refs.map((ref: string) => resolveConnectableObject(references, ref));
+      assertUnlockedTargets(
+        project,
+        entities.map((entity, index) => ({ ref: input.refs[index], object: entity })),
+        "添加连线",
+      );
       const edge = MultiTargetUndirectedEdge.createFromSomeEntity(project, entities);
       project.stageManager.add(edge);
       project.historyManager.recordStep();
@@ -1103,13 +1219,18 @@ async function executeCustomToolWithReferences(
       };
     }
     case "reverse_edges": {
-      const edges = input.refs.map((ref: string) => {
+      const edges: LineEdge[] = input.refs.map((ref: string) => {
         const edge = resolveEdgeObject(references, ref);
         if (!(edge instanceof LineEdge)) {
           throw new DesktopMcpRuntimeError("WRONG_EDGE_TYPE", `引用 ${ref} 不是有向 LineEdge，不能反转方向。`);
         }
         return edge;
       });
+      assertUnlockedTargets(
+        project,
+        edges.map((edge, index) => ({ ref: input.refs[index], object: edge })),
+        "反转",
+      );
       project.nodeConnector.reverseEdges(edges);
       project.historyManager.recordStep();
       return {
@@ -1125,6 +1246,7 @@ async function executeCustomToolWithReferences(
       if (!(node instanceof TextNode)) {
         throw new DesktopMcpRuntimeError("WRONG_OBJECT_TYPE", `引用 ${input.ref} 不是 TextNode。`);
       }
+      assertUnlockedTargets(project, [{ ref: input.ref, object: node }], "修改");
       const current = getCheckmarkState(node.text);
       const checked = input.checked ?? !(current.checked === true);
       const nextText = `${checked ? CHECKED_PREFIX : UNCHECKED_PREFIX}${current.content}`;
@@ -1317,11 +1439,17 @@ async function executeCustomTool(
 async function executeBuiltInTool(
   project: Project,
   name: string,
-  input: unknown,
+  rawInput: unknown,
   signal: AbortSignal,
 ): Promise<DesktopMcpToolValue> {
+  const definition = getBuiltInToolDefinition(name);
+  if (!definition) {
+    throw new DesktopMcpRuntimeError("UNKNOWN_TOOL", `未知桌面端 MCP 工具：${name}`);
+  }
+  const input = definition.inputSchema.parse(rawInput);
   return enqueueProjectTask(project, signal, (taskSignal) =>
     withProjectReferences(project, taskSignal, async (references) => {
+      assertBuiltInToolTargetsUnlocked(project, name, input, references);
       const host = createLiveProjectBuiltInToolRuntimeHost(project, references);
       const value = await invokeBuiltInTool(name, input, host, { abortSignal: taskSignal });
       return {
@@ -1602,6 +1730,11 @@ export function ensureDesktopMcpRuntimeListener(): Promise<void> {
 export async function getDesktopMcpStatus(): Promise<DesktopMcpStatus | undefined> {
   if (!isTauri()) return undefined;
   return invoke<DesktopMcpStatus>("get_desktop_mcp_status");
+}
+
+export async function setDesktopMcpEnabled(enabled: boolean): Promise<DesktopMcpStatus | undefined> {
+  if (!isTauri()) return undefined;
+  return invoke<DesktopMcpStatus>("set_desktop_mcp_enabled", { enabled });
 }
 
 export const desktopMcpRuntimeTestApi = {

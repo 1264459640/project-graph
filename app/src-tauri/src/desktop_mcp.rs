@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 const DESKTOP_MCP_ADDRESS: &str = "127.0.0.1:47615";
@@ -27,12 +28,21 @@ const DESKTOP_MCP_DIALOG_TIMEOUT: Duration = Duration::from_secs(600);
 
 type EventEmitter = dyn Fn(Value) -> Result<(), ()> + Send + Sync;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum DesktopMcpErrorCode {
+    PortConflict,
+    ServerStopped,
+    StatusUnavailable,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopMcpStatus {
     running: bool,
     url: &'static str,
     error: Option<String>,
+    error_code: Option<DesktopMcpErrorCode>,
 }
 
 #[derive(Debug)]
@@ -202,77 +212,165 @@ impl DesktopMcpBridge {
 
 pub(crate) struct DesktopMcpServerManager {
     bridge: Arc<DesktopMcpBridge>,
+    address: SocketAddr,
+    lifecycle: AsyncMutex<()>,
+    state: Arc<Mutex<DesktopMcpServerState>>,
+}
+
+struct DesktopMcpServerState {
+    running: Option<RunningDesktopMcpServer>,
+    next_generation: u64,
+    status: DesktopMcpStatus,
+}
+
+struct RunningDesktopMcpServer {
     cancellation_token: CancellationToken,
-    status: Arc<Mutex<DesktopMcpStatus>>,
+    task: JoinHandle<()>,
+    generation: u64,
 }
 
 impl DesktopMcpServerManager {
-    pub(crate) fn start(app: AppHandle) -> Arc<Self> {
-        let bridge = DesktopMcpBridge::for_app(app);
-        let cancellation_token = CancellationToken::new();
-        let status = Arc::new(Mutex::new(DesktopMcpStatus {
-            running: false,
-            url: DESKTOP_MCP_URL,
-            error: None,
-        }));
-
+    pub(crate) fn new(app: AppHandle) -> Arc<Self> {
         let address: SocketAddr = DESKTOP_MCP_ADDRESS
             .parse()
             .expect("desktop MCP listen address must be valid");
-        let listener = match bind_loopback_listener(address) {
+        Arc::new(Self::with_bridge(DesktopMcpBridge::for_app(app), address))
+    }
+
+    fn with_bridge(bridge: Arc<DesktopMcpBridge>, address: SocketAddr) -> Self {
+        Self {
+            bridge,
+            address,
+            lifecycle: AsyncMutex::new(()),
+            state: Arc::new(Mutex::new(DesktopMcpServerState {
+                running: None,
+                next_generation: 0,
+                status: DesktopMcpStatus {
+                    running: false,
+                    url: DESKTOP_MCP_URL,
+                    error: None,
+                    error_code: None,
+                },
+            })),
+        }
+    }
+
+    #[cfg(test)]
+    fn for_test(bridge: Arc<DesktopMcpBridge>, address: SocketAddr) -> Arc<Self> {
+        Arc::new(Self::with_bridge(bridge, address))
+    }
+
+    pub(crate) async fn set_enabled(&self, enabled: bool) -> DesktopMcpStatus {
+        let _lifecycle = self.lifecycle.lock().await;
+        if enabled {
+            self.start_locked()
+        } else {
+            self.stop_locked().await
+        }
+    }
+
+    fn start_locked(&self) -> DesktopMcpStatus {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(_) => return self.poisoned_status(),
+        };
+        if state.running.is_some() {
+            return state.status.clone();
+        }
+
+        let listener = match bind_loopback_listener(self.address) {
             Ok(listener) => listener,
             Err(error) => {
                 let message = format!(
-                    "Desktop MCP could not bind {DESKTOP_MCP_ADDRESS}: {error}. Project Graph will continue without the desktop MCP server."
+                    "Desktop MCP could not bind {}: {error}. Stop the program using this port and retry.",
+                    self.address
                 );
                 eprintln!("[desktop-mcp] {message}");
-                if let Ok(mut status) = status.lock() {
-                    status.error = Some(message);
-                }
-                return Arc::new(Self {
-                    bridge,
-                    cancellation_token,
-                    status,
-                });
+                state.status.running = false;
+                state.status.error = Some(message);
+                state.status.error_code = Some(DesktopMcpErrorCode::PortConflict);
+                return state.status.clone();
             }
         };
 
-        if let Ok(mut status) = status.lock() {
-            status.running = true;
-        }
-        let server_status = Arc::clone(&status);
-        let server_bridge = Arc::clone(&bridge);
+        let generation = state.next_generation.wrapping_add(1);
+        state.next_generation = generation;
+        let cancellation_token = CancellationToken::new();
         let server_token = cancellation_token.clone();
-        tauri::async_runtime::spawn(async move {
+        let server_bridge = Arc::clone(&self.bridge);
+        let server_state = Arc::clone(&self.state);
+        let allowed_hosts = vec![self.address.to_string()];
+        let (start_sender, start_receiver) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            if start_receiver.await.is_err() {
+                return;
+            }
             let result = serve_listener(
                 listener,
                 server_bridge,
                 server_token.clone(),
-                vec![DESKTOP_MCP_ADDRESS.to_string()],
+                allowed_hosts,
                 allowed_origins(),
             )
             .await;
-            if let Err(error) = result {
-                let message = format!("Desktop MCP server stopped unexpectedly: {error}");
-                eprintln!("[desktop-mcp] {message}");
-                if let Ok(mut status) = server_status.lock() {
-                    status.running = false;
-                    status.error = Some(message);
-                }
-            } else if let Ok(mut status) = server_status.lock() {
-                status.running = false;
-                if !server_token.is_cancelled() && status.error.is_none() {
-                    status.error =
-                        Some("Desktop MCP server stopped before the application exited.".into());
+            if let Ok(mut state) = server_state.lock() {
+                let is_current = state
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.generation == generation);
+                if is_current {
+                    state.running = None;
+                    state.status.running = false;
+                    if let Err(error) = result {
+                        let message = format!("Desktop MCP server stopped unexpectedly: {error}");
+                        eprintln!("[desktop-mcp] {message}");
+                        state.status.error = Some(message);
+                        state.status.error_code = Some(DesktopMcpErrorCode::ServerStopped);
+                    } else if !server_token.is_cancelled() && state.status.error.is_none() {
+                        state.status.error =
+                            Some("Desktop MCP server stopped before it was disabled.".into());
+                        state.status.error_code = Some(DesktopMcpErrorCode::ServerStopped);
+                    }
                 }
             }
         });
 
-        Arc::new(Self {
-            bridge,
+        state.running = Some(RunningDesktopMcpServer {
             cancellation_token,
-            status,
-        })
+            task,
+            generation,
+        });
+        state.status.running = true;
+        state.status.error = None;
+        state.status.error_code = None;
+        let status = state.status.clone();
+        drop(state);
+        let _ = start_sender.send(());
+        status
+    }
+
+    async fn stop_locked(&self) -> DesktopMcpStatus {
+        let running = match self.state.lock() {
+            Ok(mut state) => {
+                state.status.running = false;
+                state.status.error = None;
+                state.status.error_code = None;
+                state.running.take()
+            }
+            Err(_) => return self.poisoned_status(),
+        };
+
+        if let Some(mut running) = running {
+            running.cancellation_token.cancel();
+            if tokio::time::timeout(Duration::from_secs(2), &mut running.task)
+                .await
+                .is_err()
+            {
+                running.task.abort();
+                let _ = running.task.await;
+            }
+        }
+        self.status()
     }
 
     fn respond(&self, request_id: &str, response: Value) -> bool {
@@ -285,21 +383,35 @@ impl DesktopMcpServerManager {
     }
 
     pub(crate) fn shutdown(&self) {
-        self.cancellation_token.cancel();
-        if let Ok(mut status) = self.status.lock() {
-            status.running = false;
+        let running = match self.state.lock() {
+            Ok(mut state) => {
+                state.status.running = false;
+                state.status.error = None;
+                state.status.error_code = None;
+                state.running.take()
+            }
+            Err(_) => None,
+        };
+        if let Some(running) = running {
+            running.cancellation_token.cancel();
+            running.task.abort();
         }
     }
 
     fn status(&self) -> DesktopMcpStatus {
-        self.status
+        self.state
             .lock()
-            .map(|status| status.clone())
-            .unwrap_or(DesktopMcpStatus {
-                running: false,
-                url: DESKTOP_MCP_URL,
-                error: Some("Desktop MCP status is unavailable.".into()),
-            })
+            .map(|state| state.status.clone())
+            .unwrap_or_else(|_| self.poisoned_status())
+    }
+
+    fn poisoned_status(&self) -> DesktopMcpStatus {
+        DesktopMcpStatus {
+            running: false,
+            url: DESKTOP_MCP_URL,
+            error: Some("Desktop MCP status is unavailable.".into()),
+            error_code: Some(DesktopMcpErrorCode::StatusUnavailable),
+        }
     }
 }
 
@@ -557,6 +669,15 @@ pub(crate) fn get_desktop_mcp_status(
     manager.status()
 }
 
+#[tauri::command]
+pub(crate) async fn set_desktop_mcp_enabled(
+    manager: State<'_, Arc<DesktopMcpServerManager>>,
+    enabled: bool,
+) -> Result<DesktopMcpStatus, String> {
+    let manager = Arc::clone(manager.inner());
+    Ok(manager.set_enabled(enabled).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +686,8 @@ mod tests {
     use hyper_util::rt::TokioIo;
     use tokio::net::TcpStream;
     use tokio::sync::mpsc;
+
+    static DESKTOP_MCP_LIFECYCLE_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
     fn bridge_with_channel() -> (Arc<DesktopMcpBridge>, mpsc::UnboundedReceiver<Value>) {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -681,6 +804,127 @@ mod tests {
         let address = occupied.local_addr().unwrap();
         let error = bind_loopback_listener(address).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn desktop_mcp_status_serializes_stable_error_codes_as_camel_case() {
+        let cases = [
+            (DesktopMcpErrorCode::PortConflict, "PORT_CONFLICT"),
+            (DesktopMcpErrorCode::ServerStopped, "SERVER_STOPPED"),
+            (DesktopMcpErrorCode::StatusUnavailable, "STATUS_UNAVAILABLE"),
+        ];
+        for (error_code, expected) in cases {
+            let status = DesktopMcpStatus {
+                running: false,
+                url: DESKTOP_MCP_URL,
+                error: Some("diagnostic detail".into()),
+                error_code: Some(error_code),
+            };
+            let value = serde_json::to_value(status).unwrap();
+            assert_eq!(value["error"], "diagnostic detail");
+            assert_eq!(value["errorCode"], expected);
+            assert!(value.get("error_code").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_mcp_reports_poisoned_status_with_stable_error_code() {
+        let manager =
+            DesktopMcpServerManager::for_test(test_bridge(), "127.0.0.1:47615".parse().unwrap());
+        let state = Arc::clone(&manager.state);
+        let _ = std::thread::spawn(move || {
+            let _guard = state.lock().unwrap();
+            panic!("poison desktop MCP state for test");
+        })
+        .join();
+
+        let status = manager.status();
+        assert!(!status.running);
+        assert!(status.error.is_some());
+        assert_eq!(
+            status.error_code,
+            Some(DesktopMcpErrorCode::StatusUnavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_mcp_shutdown_releases_port_before_returning() {
+        let _lifecycle = DESKTOP_MCP_LIFECYCLE_TEST_LOCK.lock().await;
+        let reserved = bind_loopback_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let manager = DesktopMcpServerManager::for_test(test_bridge(), address);
+
+        let initial = manager.status();
+        assert!(!initial.running);
+        assert!(initial.error.is_none());
+        assert!(initial.error_code.is_none());
+        assert!(bind_loopback_listener(address).is_ok());
+        let started = manager.set_enabled(true).await;
+        assert!(started.running);
+        assert!(started.error.is_none());
+        assert!(started.error_code.is_none());
+        assert!(TcpStream::connect(address).await.is_ok());
+
+        let stopped = manager.set_enabled(false).await;
+        assert!(!stopped.running);
+        assert!(stopped.error.is_none());
+        assert!(stopped.error_code.is_none());
+
+        assert!(
+            bind_loopback_listener(address).is_ok(),
+            "the loopback port must be released before stop returns"
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_mcp_enable_is_idempotent_and_can_restart() {
+        let _lifecycle = DESKTOP_MCP_LIFECYCLE_TEST_LOCK.lock().await;
+        let reserved = bind_loopback_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let manager = DesktopMcpServerManager::for_test(test_bridge(), address);
+
+        assert!(manager.set_enabled(true).await.running);
+        assert!(manager.set_enabled(true).await.running);
+        assert!(TcpStream::connect(address).await.is_ok());
+        assert!(!manager.set_enabled(false).await.running);
+        assert!(bind_loopback_listener(address).is_ok());
+
+        let restarted = manager.set_enabled(true).await;
+        assert!(restarted.running);
+        assert!(restarted.error.is_none());
+        assert!(TcpStream::connect(address).await.is_ok());
+        assert!(!manager.set_enabled(false).await.running);
+        assert!(bind_loopback_listener(address).is_ok());
+    }
+
+    #[tokio::test]
+    async fn desktop_mcp_can_retry_after_port_conflict_is_resolved() {
+        let _lifecycle = DESKTOP_MCP_LIFECYCLE_TEST_LOCK.lock().await;
+        let occupied = bind_loopback_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = occupied.local_addr().unwrap();
+        let manager = DesktopMcpServerManager::for_test(test_bridge(), address);
+
+        let failed = manager.set_enabled(true).await;
+        assert!(!failed.running);
+        assert!(failed
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("could not bind")));
+        assert_eq!(failed.error_code, Some(DesktopMcpErrorCode::PortConflict));
+
+        drop(occupied);
+        let retried = manager.set_enabled(true).await;
+        assert!(retried.running);
+        assert!(retried.error.is_none());
+        assert!(retried.error_code.is_none());
+        assert!(TcpStream::connect(address).await.is_ok());
+        let stopped = manager.set_enabled(false).await;
+        assert!(!stopped.running);
+        assert!(stopped.error.is_none());
+        assert!(stopped.error_code.is_none());
+        assert!(bind_loopback_listener(address).is_ok());
     }
 
     #[test]

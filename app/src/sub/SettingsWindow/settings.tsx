@@ -97,6 +97,8 @@ function SettingFieldVirtualList({ keys }: { keys: string[] }) {
   );
 }
 
+const dedicatedSettings = new Set(["aiDesktopMcpEnabled"]);
+
 export default function SettingsTab() {
   const { t } = useTranslation("settings");
   const [currentCategory, setCurrentCategory] = useState("search");
@@ -107,13 +109,15 @@ export default function SettingsTab() {
 
   useEffect(() => {
     fuse.current = new Fuse(
-      Object.keys(settingsSchema.shape).map(
-        (key) =>
-          ({
-            key,
-            i18n: t(key, { returnObjects: true }),
-          }) as any,
-      ),
+      Object.keys(settingsSchema.shape)
+        .filter((key) => !dedicatedSettings.has(key))
+        .map(
+          (key) =>
+            ({
+              key,
+              i18n: t(key, { returnObjects: true }),
+            }) as any,
+        ),
       { keys: ["key", "i18n.title", "i18n.description"], useExtendedSearch: true },
     );
   }, []);
@@ -434,7 +438,6 @@ export const categories = {
       "aiContextWindow",
       "aiShowTokenCount",
       "aiAutoApproveMcpTools",
-      "aiDesktopMcpEnabled",
     ],
   },
 };

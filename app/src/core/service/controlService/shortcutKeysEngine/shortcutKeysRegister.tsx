@@ -1,6 +1,5 @@
 import { Dialog } from "@/components/ui/dialog";
-import { Project } from "@/core/Project";
-import { closeProjectTabWithConfirmation } from "@/core/ProjectClose";
+import { Project, ProjectState } from "@/core/Project";
 import { AssetsRepository } from "@/core/service/AssetsRepository";
 import { MouseLocation } from "@/core/service/controlService/MouseLocation";
 import { ViewFlashEffect } from "@/core/service/feedbackService/effectEngine/concrete/ViewFlashEffect";
@@ -1375,9 +1374,20 @@ export const allKeyBinds: KeyBindItem[] = [
       }
       const tabs = store.get(tabsAtom);
       if (tab instanceof Project) {
-        const outcome = await closeProjectTabWithConfirmation(tab);
-        if (outcome === "cancelled") return;
-        return;
+        if (tab.projectState === ProjectState.Stashed) {
+          toast("文件还没有保存，但已经暂存，在“最近打开的文件”中可恢复文件");
+        } else if (tab.projectState === ProjectState.Unsaved) {
+          const response = await Dialog.buttons("是否保存更改？", decodeURI(tab.uri.toString()), [
+            { id: "cancel", label: "取消", variant: "ghost" },
+            { id: "discard", label: "不保存", variant: "destructive" },
+            { id: "save", label: "保存" },
+          ]);
+          if (response === "save") {
+            await tab.save();
+          } else if (response === "cancel") {
+            return;
+          }
+        }
       }
       await tab.dispose();
       const result = tabs.filter((t) => t !== tab);
@@ -3918,16 +3928,6 @@ export const allKeyBinds: KeyBindItem[] = [
       AIToolsWindow.open();
     },
   },
-  {
-    id: "openMCPSettings",
-    defaultKey: "",
-    icon: Plug,
-    when: whenAlways,
-    onPress: async () => {
-      const { default: MCPSettingsWindow } = await import("@/sub/MCPSettingsWindow");
-      MCPSettingsWindow.open();
-    },
-  },
   // ===================== Window 菜单 =====================
   {
     id: "toggleBackgroundHorizontalLines",
@@ -4484,6 +4484,22 @@ export const allKeyBinds: KeyBindItem[] = [
     },
   },
 ];
+
+const menuOnlyActions = {
+  openMCPSettings: {
+    id: "openMCPSettings",
+    icon: Plug,
+    when: whenAlways,
+    onPress: async () => {
+      const { default: MCPSettingsWindow } = await import("@/sub/MCPSettingsWindow");
+      MCPSettingsWindow.open();
+    },
+  },
+} satisfies Record<string, Pick<KeyBindItem, "id" | "onPress" | "when" | "icon">>;
+
+export function getGlobalMenuAction(id: string) {
+  return allKeyBinds.find((item) => item.id === id) ?? menuOnlyActions[id as keyof typeof menuOnlyActions];
+}
 
 export function getKeyBindTypeById(id: string): "global" | "software" {
   for (const keyBind of allKeyBinds) {

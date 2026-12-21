@@ -16,6 +16,7 @@ import {
 } from "@/core/subWindowOpenModes";
 import { RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 const MODE_LABELS: Record<SubWindowOpenMode, string> = {
   floating: "浮动窗口",
@@ -62,6 +63,7 @@ const WINDOW_LABELS: Record<SubWindowId, string> = {
 };
 
 export default function WindowOpenModesPage() {
+  const { t } = useTranslation("mcpSettings");
   const [modes, setModes] = useState(() => getAllSubWindowOpenModes());
 
   useEffect(() => {
@@ -99,7 +101,9 @@ export default function WindowOpenModesPage() {
           return (
             <div key={id} className="flex items-center gap-3 rounded-lg border p-2.5">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">{WINDOW_LABELS[id]}</div>
+                <div className="text-sm font-medium">
+                  {id === "MCPSettingsWindow" ? t("windowTitle") : WINDOW_LABELS[id]}
+                </div>
                 <div className="text-muted-foreground truncate text-xs">{id}</div>
               </div>
               <Select

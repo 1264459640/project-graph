@@ -1156,10 +1156,6 @@ settings:
     title: 自動批准 MCP 工具
     description: |
       開啟後，MCP 工具不用逐次確認就可以執行。本機 stdio 程序第一次啟動時仍然需要另外確認。
-  aiDesktopMcpEnabled:
-    title: 啟用桌面 MCP 服務
-    description: |
-      允許外部 AI 用戶端透過本機 MCP 讀取和操作 Project Graph 目前開啟的工程。
   textIntegerLocationAndSizeRender:
     title: 文字整數位置和大小渲染
     description: '開啟後，一切文字的大小和位置都是整數，以節省渲染效能。
@@ -1585,9 +1581,6 @@ controlSettingsGroup:
   openAITools:
     title: 打開AI工具
     description: 打開AI工具窗口
-  openMCPSettings:
-    title: MCP 設定
-    description: 設定和管理 MCP 伺服器
   openAboutWindow:
     title: 關於窗口
     description: 打開關於Project Graph的窗口
@@ -2443,6 +2436,9 @@ keyBinds:
   setWindowToMiniSize:
     title: 設置窗口為迷你大小
     description: 將窗口大小設置為設置中配置的迷你窗口寬度和高度。
+  openMCPSettings:
+    title: MCP 設定
+    description: 設定和管理桌面 MCP 服務
 sounds:
   soundEnabled: 音效開關
 
@@ -2465,3 +2461,54 @@ projectOwnership:
   releaseFailedMessage: "專案已關閉，但無法釋放它的所有權鎖。請按「重試」再試一次。\n\n錯誤資訊：{{error}}"
   retry: 重試
   ok: 確定
+
+mcpSettings:
+  windowTitle: MCP 設定
+  startupError: "桌面 MCP 服務不可用：{{error}}"
+  statusError: "讀取桌面 MCP 狀態失敗：{{error}}"
+  actionError: "更新桌面 MCP 服務失敗：{{error}}"
+  status:
+    disabled: 已停用
+    checking: 檢查中
+    running: 執行中
+    unavailable: 無法使用
+  title: Project Graph MCP
+  description: 讓外部 AI 用戶端直接讀取和操作目前開啟的工程，不用傳入工程路徑。
+  refreshStatus: 重新整理狀態
+  retryHint: 桌面 MCP 服務沒有在運作。請確認連接埠是否被占用，處理好後再試一次啟動。
+  retryStart: 重新啟動
+  errors:
+    portConflict: 連接埠 47615 已被占用。請關閉占用該連接埠的程式，再重新啟動。
+    serverStopped: 桌面 MCP 服務已經意外停止，可以重新啟動。
+    statusUnavailable: 無法讀取桌面 MCP 狀態，請再試一次。
+    unknown: 沒有提供錯誤詳情，請再試一次。
+  toggle:
+    title: 啟用桌面 MCP
+    description: 關掉後就不再回應外部 MCP 請求；重新開啟會馬上生效，不用重啟應用程式。
+    ariaLabel: 啟用桌面 MCP
+  info:
+    currentProject: 目前工程
+    noProject: 還沒開啟工程
+    draft: 臨時草稿
+    focusedProject: 目前聚焦工程
+    openProjectHint: 開啟工程後就能操作畫布
+    tools: 可用工具
+    toolCount: "{{count}} 個"
+    toolBreakdown: "{{builtIn}} 個內建 + {{custom}} 個專用"
+    transport: 傳輸方式
+    transportValue: Streamable HTTP
+    protocol: MCP 協定 2025-03-26
+    scope: 存取範圍
+    scopeValue: 僅本機回環
+    scopeDetail: 不會監聽區域網路或公開網路位址
+  connection:
+    title: 連線位址
+    description: 在 MCP 用戶端填入這個 Streamable HTTP 位址。
+    addressCopied: MCP 位址已複製
+    copyAddress: 複製位址
+  clientConfig:
+    title: MCP 用戶端設定
+    description: 複製後貼到支援 Streamable HTTP 的 MCP 用戶端設定裡。
+    copied: MCP 用戶端設定已複製
+    copyJson: 複製 JSON
+  footer: "桌面 MCP 服務會隨著 Project Graph 結束，只接受本機回環連線；切換工程後，外部用戶端一律操作目前聚焦的工程。連接埠被占用時，處理好後按「重新啟動」就好，不用重啟應用程式。"
