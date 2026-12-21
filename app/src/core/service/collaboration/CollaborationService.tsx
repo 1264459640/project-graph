@@ -1,6 +1,7 @@
 import { Project, service } from "@/core/Project";
 import type { Service } from "@/core/interfaces/Service";
 import { UserState } from "@/core/service/UserState";
+import type { Entity } from "@/core/stage/stageObject/abstract/StageEntity";
 import { Vector } from "@graphif/data-structures";
 import { deserialize, serialize } from "@graphif/serializer";
 import { toast } from "sonner";
@@ -21,7 +22,7 @@ import {
 import { CollabCheckpointStore } from "./CollabCheckpointStore";
 import { LocalSaveQueue } from "./CollabLocalWorkspace";
 import { chunkCollabObjectIds } from "./CollabLimits";
-import { LatestThrottle } from "./CollabRealtime";
+import { LatestThrottle, normalizeMovePreviewItems } from "./CollabRealtime";
 import { resolveCollabHttpBase } from "./CollabTransport";
 import type {
   ChatMessage,
@@ -34,6 +35,7 @@ import type {
   JoinRoomParams,
   JoinRoomResponse,
   MergeConflict,
+  MovePreviewRect,
   RoomSettingsInput,
   RoomSummary,
   ServerCapabilities,
@@ -127,12 +129,25 @@ export type RemoteViewportWithPresence = RemoteViewport & {
   color: string;
 };
 
+export type RemoteMovePreview = {
+  sessionId: string;
+  items: MovePreviewRect[];
+  updatedAt: number;
+};
+
+export type RemoteMovePreviewWithPresence = RemoteMovePreview & {
+  name: string;
+  color: string;
+};
+
 type LocalViewport = { x: number; y: number; scale: number; width?: number; height?: number };
 type OutgoingCursor = { x: number; y: number; chatText: string | null };
 
 const CURSOR_SEND_INTERVAL_MS = 33;
 const CURSOR_CHAT_TIMEOUT_MS = 5_000;
 const VIEWPORT_SEND_INTERVAL_MS = 33;
+const PREVIEW_SEND_INTERVAL_MS = 33;
+const PREVIEW_TTL_MS = 2_500;
 
 /** 根据已保存的账户服务器配置设置协作 HTTP 地址 */
 export async function prepareCollabServerBase(): Promise<string> {
@@ -182,23 +197,27 @@ export class CollaborationService implements Service {
   private lockInterval: ReturnType<typeof setInterval> | null = null;
   private readonly handleWindowBlur = () => {
     this.clearCursorPresence();
+    this.clearInteractionPreview();
     if (this.isActive) this.persistCheckpoint();
     this.releaseSelectionLocks();
   };
   private readonly handleVisibilityChange = () => {
     if (document.visibilityState === "hidden") {
       this.clearCursorPresence();
+      this.clearInteractionPreview();
       if (this.isActive) this.persistCheckpoint(true);
       this.releaseSelectionLocks();
     }
   };
   private readonly handlePageHide = () => {
     this.clearCursorPresence();
+    this.clearInteractionPreview();
     if (this.isActive) this.persistCheckpoint(true);
     this.releaseSelectionLocks();
   };
   private readonly handlePointerUp = () => {
     this.cursorThrottle.flush();
+    this.clearInteractionPreview();
     this.syncSelectionLocks(false);
   };
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
@@ -214,11 +233,16 @@ export class CollaborationService implements Service {
   private readonly remoteCursors = new Map<string, RemoteCursor>();
   private readonly remoteCursorChats = new Map<string, RemoteCursorChat>();
   private readonly remoteViewports = new Map<string, RemoteViewport>();
+  private readonly remoteMovePreviews = new Map<string, RemoteMovePreview>();
   private viewportTimer: ReturnType<typeof setInterval> | null = null;
   private lastSentViewport: LocalViewport | null = null;
   private readonly cursorThrottle = new LatestThrottle<OutgoingCursor>(CURSOR_SEND_INTERVAL_MS, (cursor) => {
     this.sendCursorPayload(cursor);
   });
+  private readonly previewThrottle = new LatestThrottle<MovePreviewRect[]>(PREVIEW_SEND_INTERVAL_MS, (items) => {
+    this.sendMovePreview(items);
+  });
+  private previewActive = false;
   private lastLocalCursor: RemoteCursor | null = null;
   private cursorChatInput: HTMLInputElement | null = null;
   private cursorChatTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -359,6 +383,57 @@ export class CollaborationService implements Service {
       });
     }
     return result;
+  }
+
+  getRemoteMovePreviews(): RemoteMovePreviewWithPresence[] {
+    const now = Date.now();
+    const result: RemoteMovePreviewWithPresence[] = [];
+    for (const [sessionId, preview] of this.remoteMovePreviews) {
+      if (now - preview.updatedAt > PREVIEW_TTL_MS) {
+        this.remoteMovePreviews.delete(sessionId);
+        continue;
+      }
+      const presence = this.presences.find((p) => p.sessionId === sessionId);
+      result.push({
+        ...preview,
+        name: presence?.name || presence?.email || "协作者",
+        color: presence?.color || "#3b82f6",
+      });
+    }
+    return result;
+  }
+
+  broadcastMovePreview(entities: readonly Entity[]) {
+    if (!this.isActive || !this.transport.connected || !this.canEdit) return;
+    const items = normalizeMovePreviewItems(
+      entities.map((entity) => {
+        const rect = entity.collisionBox.getRectangle();
+        return {
+          uuid: String(entity.uuid),
+          x: rect.location.x,
+          y: rect.location.y,
+          width: rect.size.x,
+          height: rect.size.y,
+        };
+      }),
+    );
+    if (items.length === 0) return;
+    this.previewActive = true;
+    this.previewThrottle.push(items);
+  }
+
+  clearInteractionPreview() {
+    this.previewThrottle.cancel();
+    if (!this.previewActive) return;
+    this.previewActive = false;
+    if (this.isActive && this.transport.connected) {
+      this.sendMovePreview([]);
+    }
+  }
+
+  private sendMovePreview(items: MovePreviewRect[]) {
+    if (!this.isActive || !this.transport.connected) return;
+    this.transport.send({ type: "preview", kind: "move", items });
   }
 
   getChats(): ChatMessage[] {
@@ -605,6 +680,9 @@ export class CollaborationService implements Service {
 
   private resetRoomRuntimeState() {
     this.cursorThrottle.cancel();
+    this.previewThrottle.cancel();
+    this.previewActive = false;
+    this.remoteMovePreviews.clear();
     this.remoteViewports.clear();
     this.chats = [];
     this.editRequests = [];
@@ -1292,6 +1370,7 @@ export class CollaborationService implements Service {
           this.remoteCursors.delete(msg.presence.sessionId);
           this.remoteCursorChats.delete(msg.presence.sessionId);
           this.remoteViewports.delete(msg.presence.sessionId);
+          this.remoteMovePreviews.delete(msg.presence.sessionId);
           this.project.loop();
         } else {
           const idx = this.presences.findIndex((p) => p.sessionId === msg.presence.sessionId);
@@ -1336,6 +1415,23 @@ export class CollaborationService implements Service {
           ...(msg.width !== undefined ? { width: msg.width } : {}),
           ...(msg.height !== undefined ? { height: msg.height } : {}),
         });
+        this.project.loop();
+        break;
+      case "preview":
+        if (msg.sessionId === this.sessionId) break;
+        if (msg.kind !== "move" || msg.items.length === 0) {
+          this.remoteMovePreviews.delete(msg.sessionId);
+        } else {
+          const items = normalizeMovePreviewItems(msg.items);
+          if (items.length === 0) this.remoteMovePreviews.delete(msg.sessionId);
+          else {
+            this.remoteMovePreviews.set(msg.sessionId, {
+              sessionId: msg.sessionId,
+              items,
+              updatedAt: Date.now(),
+            });
+          }
+        }
         this.project.loop();
         break;
       case "chat":
@@ -1925,6 +2021,7 @@ export class CollaborationService implements Service {
 
   private async onLocalCommit() {
     if (!this.isActive || this.applyingRemote) return;
+    this.clearInteractionPreview();
     if (!this.canEdit) {
       toast.error("当前为只读权限，无法编辑");
       this.applyStageMap(this.ackMap);
@@ -2135,6 +2232,7 @@ export class CollaborationService implements Service {
       toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
     }
     this.releaseSelectionLocks();
+    this.clearInteractionPreview();
     this.cursorThrottle.cancel();
     this.stopViewportBroadcast();
     this.transport.disconnect();

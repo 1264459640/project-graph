@@ -96,6 +96,14 @@ export type ChatMessage = {
 
 export type Viewport = { x: number; y: number; scale: number };
 
+export type MovePreviewRect = {
+  uuid: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
 export type ServerCapabilities = {
   locks?: boolean;
   reconcile?: boolean;
@@ -216,6 +224,7 @@ export type ClientToServerMessage =
   | { type: "cursor"; x: number | null; y: number | null }
   | { type: "cursor_chat"; x: number | null; y: number | null; text: string }
   | { type: "viewport"; x: number; y: number; scale: number; width?: number; height?: number }
+  | { type: "preview"; kind: "move"; items: MovePreviewRect[] }
   | { type: "chat"; text: string }
   | { type: "view_invite"; targetSessionId?: string | null }
   | { type: "lock_acquire"; objectIds: string[]; requestId: string }
@@ -260,6 +269,7 @@ export type ServerToClientMessage =
   | { type: "cursor"; sessionId: string; x: number | null; y: number | null }
   | { type: "cursor_chat"; sessionId: string; x: number | null; y: number | null; text: string }
   | { type: "viewport"; sessionId: string; x: number; y: number; scale: number; width?: number; height?: number }
+  | { type: "preview"; sessionId: string; kind: "move"; items: MovePreviewRect[] }
   | { type: "chat"; message: ChatMessage }
   | { type: "view_invite"; sessionId: string; targetSessionId?: string | null }
   | { type: "lock_result"; requestId: string; granted: string[]; denied: LockDenied[] }

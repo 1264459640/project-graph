@@ -102,6 +102,7 @@ export class Renderer {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   private renderViewElements(_viewRectangle: Rectangle) {
+    this.renderRemoteMovePreviews();
     this.renderRemoteViewports();
     this.renderRemoteCursors();
     this.project.keyBindHintEngine.update();
@@ -109,6 +110,40 @@ export class Renderer {
     this.renderSpecialKeys();
     this.renderCenterPointer();
     this.renderDebugDetails();
+  }
+
+  private renderRemoteMovePreviews() {
+    if (!this.project.collaboration.isActive) return;
+    const previews = this.project.collaboration.getRemoteMovePreviews();
+    if (previews.length === 0) return;
+    const ctx = this.project.canvas.ctx;
+    for (const preview of previews) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      for (const item of preview.items) {
+        minX = Math.min(minX, item.x);
+        minY = Math.min(minY, item.y);
+        this.drawWorldRect(
+          new Rectangle(new Vector(item.x, item.y), new Vector(item.width, item.height)),
+          preview.color,
+          true,
+          0.12,
+        );
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) continue;
+      const labelView = this.transformWorld2View(new Vector(minX, minY));
+      if (labelView.x < -200 || labelView.y < 20 || labelView.x > this.w + 200 || labelView.y > this.h + 40) continue;
+      const label = `${preview.name} 正在移动`;
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const width = ctx.measureText(label).width + 12;
+      ctx.fillStyle = preview.color;
+      ctx.fillRect(labelView.x, labelView.y - 20, width, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, labelView.x + 6, labelView.y - 11);
+      ctx.restore();
+    }
   }
 
   private renderRemoteViewports() {

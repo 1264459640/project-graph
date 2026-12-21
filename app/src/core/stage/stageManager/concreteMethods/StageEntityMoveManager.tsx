@@ -25,6 +25,29 @@ export class EntityMoveManager {
   /** 速度指数摩擦力指数（与 Camera 保持一致） */
   private readonly frictionExponent = 1.5;
 
+  private previewBatch: Map<string, Entity> | null = null;
+
+  private withMovePreviewBatch(action: () => void) {
+    if (this.previewBatch) {
+      action();
+      return;
+    }
+    const batch = new Map<string, Entity>();
+    this.previewBatch = batch;
+    try {
+      action();
+    } finally {
+      this.previewBatch = null;
+      if (batch.size > 0) {
+        this.project.collaboration.broadcastMovePreview([...batch.values()]);
+      }
+    }
+  }
+
+  private markMovePreview(entity: Entity) {
+    this.previewBatch?.set(String(entity.uuid), entity);
+  }
+
   /**
    * 每帧物理 tick：把速度转化为实体位移
    * 注意：移动过程中不记录历史（避免历史爆炸），松开按键速度归零后再记录一次
@@ -114,11 +137,13 @@ export class EntityMoveManager {
     }
     // 让自己移动
     entity.move(delta);
+    this.markMovePreview(entity);
 
     if (isAutoAdjustSection) {
       let current = entity.parentSection;
       while (current) {
         current.adjustLocationAndSize();
+        this.markMovePreview(current);
         current = current.parentSection;
       }
     }
@@ -194,11 +219,13 @@ export class EntityMoveManager {
    * @param isAutoAdjustSection
    */
   moveSelectedEntities(delta: Vector, isAutoAdjustSection: boolean = true) {
-    for (const node of this.project.stageManager.getEntities()) {
-      if (node.isSelected) {
-        this.moveEntityUtils(node, delta, isAutoAdjustSection);
+    this.withMovePreviewBatch(() => {
+      for (const node of this.project.stageManager.getEntities()) {
+        if (node.isSelected) {
+          this.moveEntityUtils(node, delta, isAutoAdjustSection);
+        }
       }
-    }
+    });
   }
 
   /**
@@ -207,11 +234,13 @@ export class EntityMoveManager {
    * @param delta
    */
   jumpMoveSelectedConnectableEntities(delta: Vector) {
-    for (const node of this.project.stageManager.getConnectableEntity()) {
-      if (node.isSelected) {
-        this.jumpMoveEntityUtils(node, delta);
+    this.withMovePreviewBatch(() => {
+      for (const node of this.project.stageManager.getConnectableEntity()) {
+        if (node.isSelected) {
+          this.jumpMoveEntityUtils(node, delta);
+        }
       }
-    }
+    });
   }
 
   /**
@@ -220,15 +249,17 @@ export class EntityMoveManager {
    * @param skipDashed 是否跳过虚线边（树形格式化时传 true，避免带动虚线连接的节点）
    */
   moveEntitiesWithChildren(delta: Vector, skipDashed = true) {
-    for (const node of this.project.stageManager.getEntities()) {
-      if (node.isSelected) {
-        if (node instanceof ConnectableEntity) {
-          this.moveWithChildren(node, delta, skipDashed);
-        } else {
-          this.moveEntityUtils(node, delta);
+    this.withMovePreviewBatch(() => {
+      for (const node of this.project.stageManager.getEntities()) {
+        if (node.isSelected) {
+          if (node instanceof ConnectableEntity) {
+            this.moveWithChildren(node, delta, skipDashed);
+          } else {
+            this.moveEntityUtils(node, delta);
+          }
         }
       }
-    }
+    });
   }
   /**
    * 树形移动传入的可连接实体
