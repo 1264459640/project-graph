@@ -48,7 +48,16 @@ export default function TabContextMenu({
         {tab.closable && (
           <>
             <ContextMenuSeparator />
-            <ContextMenuItem variant="destructive" onSelect={() => void (onClose?.(tab) ?? TabWorkspace.close(tab.id))}>
+            <ContextMenuItem
+              variant="destructive"
+              onSelect={() => {
+                if (onClose) {
+                  void onClose(tab);
+                } else {
+                  void TabWorkspace.close(tab.id);
+                }
+              }}
+            >
               <X />
               关闭
             </ContextMenuItem>

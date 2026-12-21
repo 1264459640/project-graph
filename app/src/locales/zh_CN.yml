@@ -20,6 +20,15 @@ projectStatus:
   stashed: 已暂存
   unsaved: 有未保存的修改
 
+projectTabs:
+  actions:
+    saving: "正在保存 {{title}}"
+    save: "保存 {{title}}"
+    close: "关闭 {{title}}"
+  savingWarning: 正在保存中，请勿擅自做多余的操作
+  unsavedWarning: 未保存！
+  noResource: 无项目
+
 welcome:
   aboutDescription: 用节点连接想法，用图谱整理知识。Project Graph 为头脑风暴、知识管理和项目规划提供自由画布，通过连线与自动布局，让复杂思路变得清晰。
   slogan: 基于图论的思维框架图绘制软件

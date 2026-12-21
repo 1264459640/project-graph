@@ -20,6 +20,15 @@ projectStatus:
   stashed: Stashed locally
   unsaved: Unsaved changes
 
+projectTabs:
+  actions:
+    saving: "Saving {{title}}"
+    save: "Save {{title}}"
+    close: "Close {{title}}"
+  savingWarning: Saving in progress. Please wait before performing another action.
+  unsavedWarning: Unsaved!
+  noResource: No project
+
 welcome:
   aboutDescription: Connect ideas with nodes and organize knowledge with graphs. Project Graph provides a freeform canvas for brainstorming, knowledge management, and project planning. Connections and automatic layouts help make complex ideas clear.
   slogan: Infinite canvas mind mapping software based on graph theory

@@ -3,6 +3,7 @@ import { cn } from "@udecode/cn";
 import { useAtomValue } from "jotai";
 import { CircleAlert, CloudUpload, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import TabContextMenu from "./components/tab-context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./components/ui/tooltip";
@@ -13,6 +14,29 @@ import { ComponentTab, Tab } from "./core/Tab";
 import { TabWorkspace } from "./core/TabWorkspace";
 import { activeResourceTabAtom } from "./state";
 import { replaceTextWhenProtect } from "./utils/font";
+
+const TAB_FADE_WIDTH = 20;
+
+type TabAction = "saving" | "save" | "close";
+
+function getTabAction(project: Project | null): TabAction {
+  if (project?.isSaving) return "saving";
+  if (project?.projectState === ProjectState.Unsaved && !project.isDraft) return "save";
+  return "close";
+}
+
+function reportActionError(error: unknown) {
+  window.dispatchEvent(new ErrorEvent("error", { error }));
+}
+
+function runReportedAction(action: () => void | Promise<void>): Promise<void> {
+  try {
+    return Promise.resolve(action()).catch(reportActionError);
+  } catch (error) {
+    reportActionError(error);
+    return Promise.resolve();
+  }
+}
 
 // 将 ProjectTabs 移出 App 组件，作为独立组件
 export const ProjectTabs = memo(function ProjectTabs({
@@ -27,16 +51,23 @@ export const ProjectTabs = memo(function ProjectTabs({
   tabs: Tab[];
   activeTab: Tab | undefined;
   onTabClick: (tab: Tab) => void;
-  onTabClose: (tab: Tab) => void;
+  onTabClose: (tab: Tab) => void | Promise<void>;
   isClassroomMode: boolean;
 }) {
   const tabsContainerRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLDivElement>());
+  const initializedRef = useRef(false);
+  const previousActiveTabIdRef = useRef<string | undefined>(undefined);
+  const pendingRevealTabIdRef = useRef<string | null>(null);
+  const activeTabIdRef = useRef(activeTab?.id);
   const [protectingPrivacy, setProtectingPrivacy] = useState(Settings.protectingPrivacy);
   const [hoveredTabId, setHoveredTabId] = useState<string | null>(null);
   const [focusedTabId, setFocusedTabId] = useState<string | null>(null);
   const [overflow, setOverflow] = useState({ left: false, right: false });
+  const [revealTick, setRevealTick] = useState(0);
   const activeResourceTab = useAtomValue(activeResourceTabAtom);
+  const { t } = useTranslation("projectTabs");
+  activeTabIdRef.current = activeTab?.id;
 
   useEffect(() => {
     const unwatch = Settings.watch("protectingPrivacy", setProtectingPrivacy);
@@ -55,66 +86,86 @@ export const ProjectTabs = memo(function ProjectTabs({
     (tabId: string) => {
       const container = tabsContainerRef.current;
       const tabElement = tabRefs.current.get(tabId);
-      if (!container || !tabElement || container.clientWidth <= 0) return;
+      if (!container || !tabElement || container.clientWidth <= 0) return false;
 
       const tabLeft = tabElement.offsetLeft;
       const tabRight = tabLeft + tabElement.offsetWidth;
       const viewportLeft = container.scrollLeft;
       const viewportRight = viewportLeft + container.clientWidth;
+      const edgeInset = Math.min(TAB_FADE_WIDTH, container.clientWidth / 2);
       let nextScrollLeft = viewportLeft;
 
-      if (tabLeft < viewportLeft) {
-        nextScrollLeft = tabLeft;
-      } else if (tabRight > viewportRight) {
-        nextScrollLeft = tabRight - container.clientWidth;
+      if (tabLeft < viewportLeft + edgeInset) {
+        nextScrollLeft = tabLeft - edgeInset;
+      } else if (tabRight > viewportRight - edgeInset) {
+        nextScrollLeft = tabRight - container.clientWidth + edgeInset;
       }
 
-      if (nextScrollLeft !== viewportLeft) {
-        container.scrollLeft = Math.max(0, nextScrollLeft);
+      const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+      const clampedScrollLeft = Math.min(maxScrollLeft, Math.max(0, nextScrollLeft));
+      if (clampedScrollLeft !== viewportLeft) {
+        container.scrollLeft = clampedScrollLeft;
       }
       updateOverflow();
+      return true;
     },
     [updateOverflow],
   );
 
+  const flushPendingReveal = useCallback(() => {
+    const tabId = pendingRevealTabIdRef.current;
+    if (!tabId) return;
+    if (!tabRefs.current.has(tabId)) {
+      pendingRevealTabIdRef.current = null;
+      return;
+    }
+    if (revealTab(tabId)) {
+      pendingRevealTabIdRef.current = null;
+    }
+  }, [revealTab]);
+
+  const requestReveal = useCallback((tabId: string) => {
+    pendingRevealTabIdRef.current = tabId;
+    setRevealTick((value) => value + 1);
+  }, []);
+
   const tabOrderKey = tabs.map((tab) => tab.id).join("\u0000");
 
   useLayoutEffect(() => {
-    if (activeTab) revealTab(activeTab.id);
+    const activeTabId = activeTab?.id;
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      previousActiveTabIdRef.current = activeTabId;
+      if (activeTabId) pendingRevealTabIdRef.current = activeTabId;
+    } else if (activeTabId !== previousActiveTabIdRef.current) {
+      previousActiveTabIdRef.current = activeTabId;
+      pendingRevealTabIdRef.current = activeTabId ?? null;
+    }
+    flushPendingReveal();
     updateOverflow();
-  }, [activeTab?.id, revealTab, tabOrderKey, updateOverflow]);
+  }, [activeTab?.id, flushPendingReveal, revealTick, tabOrderKey, updateOverflow]);
 
   useEffect(() => {
     const container = tabsContainerRef.current;
     if (!container) return;
     const observer = new ResizeObserver(() => {
-      if (activeTab) revealTab(activeTab.id);
+      flushPendingReveal();
       updateOverflow();
     });
     observer.observe(container);
     for (const tabElement of tabRefs.current.values()) observer.observe(tabElement);
     return () => observer.disconnect();
-  }, [activeTab?.id, revealTab, tabOrderKey, updateOverflow]);
+  }, [flushPendingReveal, tabOrderKey, updateOverflow]);
 
   const handleTabClick = useCallback(
     (tab: Tab) => {
-      revealTab(tab.id);
+      requestReveal(tab.id);
       onTabClick(tab);
     },
-    [onTabClick, revealTab],
+    [onTabClick, requestReveal],
   );
 
-  const handleTabClose = useCallback(
-    async (tab: Tab, e: React.MouseEvent) => {
-      e.stopPropagation();
-      await onTabClose(tab);
-    },
-    [onTabClose],
-  );
-
-  const handleScroll = useCallback(() => {
-    updateOverflow();
-  }, [updateOverflow]);
+  const closeTab = useCallback((tab: Tab) => runReportedAction(() => onTabClose(tab)), [onTabClose]);
 
   return (
     <div
@@ -129,7 +180,7 @@ export const ProjectTabs = memo(function ProjectTabs({
         ref={tabsContainerRef}
         data-pg-tab-scroll
         className="scrollbar-hide relative flex h-full w-full items-center overflow-x-auto px-2 whitespace-nowrap"
-        onScroll={handleScroll}
+        onScroll={updateOverflow}
         onWheel={(event) => {
           if (event.shiftKey || event.ctrlKey || event.deltaX !== 0) return;
           event.currentTarget.scrollLeft += event.deltaY;
@@ -140,22 +191,23 @@ export const ProjectTabs = memo(function ProjectTabs({
           const title = protectingPrivacy ? replaceTextWhenProtect(tab.title ?? "") : tab.title;
           const hasResourceContext = tab instanceof ComponentTab && tab.contextTarget === "activeResourceTab";
           const project = tab instanceof Project ? tab : null;
-          const actionKind = project?.isSaving
-            ? "saving"
-            : project?.projectState === ProjectState.Unsaved && project.uri.scheme !== "draft"
-              ? "save"
-              : "close";
-          const hasPersistentState =
+          const action = getTabAction(project);
+          const isEngaged = (candidate: Tab | undefined) =>
+            candidate !== undefined &&
+            (activeTab?.id === candidate.id || hoveredTabId === candidate.id || focusedTabId === candidate.id);
+          const hasPersistentStatus =
             project !== null && (project.isSaving || project.projectState !== ProjectState.Saved);
-          const showAction = hasPersistentState || isActive || hoveredTabId === tab.id || focusedTabId === tab.id;
+          const showAction = hasPersistentStatus || isEngaged(tab);
           const previousTab = tabs[index - 1];
-          const isEngaged = isActive || hoveredTabId === tab.id || focusedTabId === tab.id;
-          const previousEngaged =
-            previousTab !== undefined &&
-            (activeTab?.id === previousTab.id || hoveredTabId === previousTab.id || focusedTabId === previousTab.id);
-          const showDivider = index > 0 && !isEngaged && !previousEngaged;
+          const showDivider = index > 0 && !isEngaged(tab) && !isEngaged(previousTab);
+          const actionLabel =
+            action === "saving"
+              ? t("actions.saving", { title })
+              : action === "save"
+                ? t("actions.save", { title })
+                : t("actions.close", { title });
           return (
-            <TabContextMenu key={tab.id} tab={tab} onClose={onTabClose}>
+            <TabContextMenu key={tab.id} tab={tab} onClose={closeTab}>
               <div
                 ref={(element) => {
                   if (element) tabRefs.current.set(tab.id, element);
@@ -181,8 +233,12 @@ export const ProjectTabs = memo(function ProjectTabs({
                       const target = TabWorkspace.getDropTarget(event.clientX, event.clientY);
                       TabWorkspace.clearDropPreview();
                       if (!dragged) return;
+                      const wasActive = tab.id === activeTabIdRef.current;
                       if (target) {
-                        TabWorkspace.moveTab(tab.id, target);
+                        const moved = TabWorkspace.moveTab(tab.id, target);
+                        if (moved && wasActive && target.groupId === groupId && !target.edge) {
+                          requestReveal(tab.id);
+                        }
                       } else {
                         TabWorkspace.float(tab.id, new Vector(event.clientX - 80, event.clientY - 12));
                       }
@@ -196,7 +252,7 @@ export const ProjectTabs = memo(function ProjectTabs({
                     window.addEventListener("mouseup", onMouseUp);
                   } else if (e.button === 1) {
                     e.preventDefault();
-                    onTabClose(tab);
+                    closeTab(tab);
                     SoundService.play.cuttingLineRelease();
                   }
                 }}
@@ -209,7 +265,7 @@ export const ProjectTabs = memo(function ProjectTabs({
                 }}
                 onFocusCapture={() => {
                   setFocusedTabId(tab.id);
-                  revealTab(tab.id);
+                  requestReveal(tab.id);
                 }}
                 onBlurCapture={(event) => {
                   const nextTarget = event.relatedTarget;
@@ -238,10 +294,10 @@ export const ProjectTabs = memo(function ProjectTabs({
                   }}
                 >
                   {tab.icon && <tab.icon className="size-3 shrink-0" />}
-                  <span className="min-w-0 flex-1 truncate">{title}</span>
+                  <span className="min-w-8 flex-1 truncate">{title}</span>
                   {hasResourceContext && (
                     <span className="max-w-24 min-w-0 shrink truncate opacity-70">
-                      → {activeResourceTab?.title ?? "无项目"}
+                      → {activeResourceTab?.title ?? t("noResource")}
                     </span>
                   )}
                 </button>
@@ -250,21 +306,16 @@ export const ProjectTabs = memo(function ProjectTabs({
                     <button
                       type="button"
                       data-pg-tab-action
-                      aria-label={
-                        actionKind === "saving"
-                          ? `正在保存 ${title}`
-                          : actionKind === "save"
-                            ? `保存 ${title}`
-                            : `关闭 ${title}`
-                      }
+                      aria-label={actionLabel}
                       className="hover:bg-foreground/10 focus-visible:ring-ring/50 flex size-4 cursor-pointer items-center justify-center rounded-sm bg-transparent outline-none focus-visible:ring-2"
                       onClick={(e) => {
-                        if (actionKind === "saving") {
-                          toast.warning("正在保存中，请勿擅自做多余的操作");
-                        } else if (actionKind === "save" && project) {
-                          project.save();
+                        if (action === "saving") {
+                          toast.warning(t("savingWarning"));
+                        } else if (action === "save" && project) {
+                          runReportedAction(() => project.save());
                         } else {
-                          handleTabClose(tab, e);
+                          e.stopPropagation();
+                          closeTab(tab);
                         }
                         SoundService.play.cuttingLineRelease();
                       }}
@@ -288,7 +339,7 @@ export const ProjectTabs = memo(function ProjectTabs({
                               <CircleAlert className="*:text-destructive! text-destructive! size-4" />
                             </span>
                           </TooltipTrigger>
-                          <TooltipContent>未保存！</TooltipContent>
+                          <TooltipContent>{t("unsavedWarning")}</TooltipContent>
                         </Tooltip>
                       ) : (
                         <X className="size-4 scale-75 opacity-75" />
@@ -303,19 +354,20 @@ export const ProjectTabs = memo(function ProjectTabs({
           );
         })}
       </div>
-      {overflow.left && (
-        <span
-          aria-hidden="true"
-          data-pg-tab-fade="left"
-          className="from-card via-card/65 pointer-events-none absolute inset-y-0 left-0 z-10 w-5 bg-gradient-to-r to-transparent"
-        />
-      )}
-      {overflow.right && (
-        <span
-          aria-hidden="true"
-          data-pg-tab-fade="right"
-          className="from-card via-card/65 pointer-events-none absolute inset-y-0 right-0 z-10 w-5 bg-gradient-to-l to-transparent"
-        />
+      {(["left", "right"] as const).map(
+        (side) =>
+          overflow[side] && (
+            <span
+              key={side}
+              aria-hidden="true"
+              data-pg-tab-fade={side}
+              style={{ width: TAB_FADE_WIDTH }}
+              className={cn(
+                "from-card via-card/65 pointer-events-none absolute inset-y-0 z-10 to-transparent",
+                side === "left" ? "left-0 bg-gradient-to-r" : "right-0 bg-gradient-to-l",
+              )}
+            />
+          ),
       )}
     </div>
   );
