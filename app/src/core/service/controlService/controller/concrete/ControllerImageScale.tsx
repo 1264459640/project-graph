@@ -10,6 +10,9 @@ export class ControllerImageScaleClass extends ControllerClass {
     if (
       isMac ? this.project.controller.pressingKeySet.has("meta") : this.project.controller.pressingKeySet.has("control")
     ) {
+      if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+        return;
+      }
       const location = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));
       const hoverEntity = this.project.stageManager.findEntityByLocation(location);
       if (hoverEntity === null) {

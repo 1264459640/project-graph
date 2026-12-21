@@ -38,6 +38,9 @@ export class ControllerPenStrokeDrawingClass extends ControllerClass {
     if (this.project.controller.camera.isPreGrabbingWhenSpace) {
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this._isUsing = true;
     if (Settings.hideCursorInPenMode) {
       this.project.controller.setCursorName(CursorNameEnum.None);

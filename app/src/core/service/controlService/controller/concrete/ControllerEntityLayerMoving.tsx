@@ -41,6 +41,9 @@ export class ControllerLayerMovingClass extends ControllerClass {
     if (!this.project.controller.pressingKeySet.has("alt")) {
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     if (this.isEnabled === false) {
       return;
     }

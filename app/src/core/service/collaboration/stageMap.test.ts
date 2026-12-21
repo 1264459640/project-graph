@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { findDanglingStageRefs, normalizeStageMapDoc, stageArrayToMap, stageMapToArray } from "./stageMap";
+import {
+  findDanglingStageRefs,
+  normalizeStageMapDoc,
+  planStageMapApply,
+  stageArrayToMap,
+  stageMapToArray,
+  type StageMapDoc,
+} from "./stageMap";
 
 describe("serializer collaboration references", () => {
   it("inlines shared value objects before stage ordering changes", () => {
@@ -103,5 +110,52 @@ describe("serializer collaboration references", () => {
     });
     expect(findDanglingStageRefs(normalized)).toEqual([]);
     expect(stageMapToArray(normalized)).toHaveLength(3);
+  });
+});
+
+describe("planStageMapApply", () => {
+  const doc: StageMapDoc = {
+    objects: {
+      a: { _: "TextNode", uuid: "a", text: "A" },
+      b: { _: "TextNode", uuid: "b", text: "B" },
+    },
+    order: ["a", "b"],
+  };
+
+  it("restores an object that was deleted locally while still present in the target doc", () => {
+    const plan = planStageMapApply(doc, doc, ["b"]);
+    expect(plan.added).toEqual(["a"]);
+    expect(plan.removed).toEqual([]);
+    expect(plan.stageChanged).toBe(true);
+  });
+
+  it("detects remote additions, changes, removals and order updates", () => {
+    const prev: StageMapDoc = {
+      objects: {
+        a: { _: "TextNode", uuid: "a", text: "old" },
+        c: { _: "TextNode", uuid: "c", text: "C" },
+      },
+      order: ["c", "a"],
+    };
+    const plan = planStageMapApply(prev, doc, ["a", "c"]);
+    expect(plan.added).toEqual(["b"]);
+    expect(plan.changed).toEqual(["a"]);
+    expect(plan.removed).toEqual(["c"]);
+    expect(plan.orderChanged).toBe(true);
+    expect(plan.stageChanged).toBe(true);
+  });
+
+  it("does not report changes when only local order differs from applied order", () => {
+    const sameOrder: StageMapDoc = { objects: doc.objects, order: ["b", "a"] };
+    const plan = planStageMapApply(doc, doc, ["b", "a"]);
+    expect(plan.added).toEqual([]);
+    expect(plan.changed).toEqual([]);
+    expect(plan.removed).toEqual([]);
+    expect(plan.orderChanged).toBe(false);
+    expect(plan.stageChanged).toBe(false);
+
+    const reordered = planStageMapApply(doc, sameOrder, ["a", "b"]);
+    expect(reordered.orderChanged).toBe(true);
+    expect(reordered.stageChanged).toBe(true);
   });
 });

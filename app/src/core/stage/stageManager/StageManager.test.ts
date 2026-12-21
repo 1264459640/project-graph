@@ -188,4 +188,21 @@ describe("StageManager.updateReferences", () => {
     expect(associationsSpy).toHaveBeenCalledOnce();
     associationsSpy.mockRestore();
   });
+
+  it("blocks deletions from a read-only collaborator", () => {
+    const node = textNode("node-uuid");
+    const deleteEntities = vi.fn();
+    const recordStep = vi.fn();
+    const manager = new StageManager({
+      stage: [node],
+      collaboration: { ensureLocalEditAllowed: () => false },
+      deleteManager: { deleteEntities },
+      historyManager: { recordStep },
+    } as never);
+
+    manager.deleteEntities([node]);
+
+    expect(deleteEntities).not.toHaveBeenCalled();
+    expect(recordStep).not.toHaveBeenCalled();
+  });
 });

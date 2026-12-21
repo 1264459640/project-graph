@@ -50,6 +50,9 @@ export class ControllerUtils {
    * @param clickedNode
    */
   editTextNode(clickedNode: TextNode, selectAll = true) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.controller.isCameraLocked = true;
     // 停止摄像机漂移
     this.project.camera.stopImmediately();
@@ -198,6 +201,9 @@ export class ControllerUtils {
   }
 
   editEdgeText(edge: Edge | MultiTargetUndirectedEdge, selectAll = true): Promise<void> {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return Promise.resolve();
+    }
     this.project.controller.isCameraLocked = true;
     this.project.camera.stopImmediately();
     const textAreaLocation = this.project.renderer
@@ -237,6 +243,9 @@ export class ControllerUtils {
    * 通过快捷键的方式来打开Entity的详细信息编辑
    */
   editNodeDetailsByKeyboard() {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const nodes = this.project.stageManager.getEntities().filter((node) => node.isSelected);
     if (nodes.length === 0) {
       toast.error("请先选择一个节点，才能编辑详细信息");
@@ -246,6 +255,9 @@ export class ControllerUtils {
   }
 
   async editNodeDetails(clickedNode: Entity) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     // this.project.controller.isCameraLocked = true;
     // 编辑节点详细信息的视野移动锁定解除，——用户：快深频
     const { default: NodeDetailsWindow } = await import("@/sub/NodeDetailsWindow");
@@ -258,6 +270,9 @@ export class ControllerUtils {
   }
 
   async addTextNodeByLocation(location: Vector, selectCurrent: boolean = false, autoEdit: boolean = false) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return "";
+    }
     const sections = this.project.sectionMethods.getSectionsByInnerLocation(location);
     // 新建节点
     const uuid = await this.project.nodeAdder.addTextNodeByClick(location, sections, selectCurrent);
@@ -268,11 +283,17 @@ export class ControllerUtils {
     return uuid;
   }
   createConnectPoint(location: Vector) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const sections = this.project.sectionMethods.getSectionsByInnerLocation(location);
     this.project.nodeAdder.addConnectPoint(location, sections);
   }
 
   addTextNodeFromCurrentSelectedNode(direction: Direction, selectCurrent = false) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.nodeAdder.addTextNodeFromCurrentSelectedNode(direction, [], selectCurrent).then((uuid) => {
       setTimeout(() => {
         this.textNodeInEditModeByUUID(uuid);
@@ -281,6 +302,9 @@ export class ControllerUtils {
   }
 
   textNodeInEditModeByUUID(uuid: string) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const createNode = this.project.stageManager.getTextNodeByUUID(uuid);
     if (createNode === null) {
       // 说明 创建了立刻删掉了
@@ -380,6 +404,9 @@ export class ControllerUtils {
   }
 
   editSectionTitle(section: Section) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     if (this.project.sectionMethods.isObjectBeLockedBySection(section)) {
       toast.error("无法编辑已锁定的section");
       return;

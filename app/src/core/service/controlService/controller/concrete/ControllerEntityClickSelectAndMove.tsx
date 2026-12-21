@@ -150,6 +150,11 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
       this.isMovingEntity = false;
       return;
     }
+    if (this.project.collaboration?.isReadOnlyCollaborator) {
+      this.project.collaboration.ensureLocalEditAllowed();
+      this.isMovingEntity = false;
+      return;
+    }
     if (
       this.project.controller.rectangleSelect.isUsing ||
       this.project.controller.cutting.isUsing ||
@@ -242,7 +247,7 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
   };
 
   public mouseup: (event: MouseEvent) => void = (event: MouseEvent) => {
-    if (Settings.viewerMode) {
+    if (Settings.viewerMode || this.project.collaboration?.isReadOnlyCollaborator) {
       this.isMovingEntity = false;
       this.shakeDetector.reset();
       this.shiftAxisLock = null;

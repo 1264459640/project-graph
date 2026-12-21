@@ -161,6 +161,9 @@ export class StageManager {
     return this.project.stage.filter((node) => node instanceof Entity).length === 0;
   }
   delete(stageObject: StageObject) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.stage.splice(this.project.stage.indexOf(stageObject), 1);
   }
 
@@ -181,6 +184,9 @@ export class StageManager {
   }
 
   add(stageObject: StageObject, skipUpdateReferences = false) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.stage.push(stageObject);
     if (!skipUpdateReferences) {
       this.updateReferences();
@@ -729,6 +735,9 @@ export class StageManager {
       // 此处return 性能优化60ms
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.deleteManager.deleteEntities(deleteNodes);
     this.project.historyManager.recordStep();
   }
@@ -737,6 +746,9 @@ export class StageManager {
    * 外部的交互层的delete键可以直接调用这个函数
    */
   deleteSelectedStageObjects() {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const selectedEntities = this.getEntities().filter((node) => node.isSelected);
 
     // 检查选中的实体是否在锁定的 section 内，或者实体本身是否是锁定的 section，或者是背景图片
@@ -800,6 +812,9 @@ export class StageManager {
     }
   }
   deleteAssociation(deleteAssociation: Association): boolean {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return false;
+    }
     if (deleteAssociation instanceof Edge) {
       return this.deleteEdge(deleteAssociation);
     } else if (deleteAssociation instanceof MultiTargetUndirectedEdge) {
@@ -812,6 +827,9 @@ export class StageManager {
   }
 
   deleteEdge(deleteEdge: Edge): boolean {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return false;
+    }
     const res = this.project.deleteManager.deleteEdge(deleteEdge);
     this.project.historyManager.recordStep();
     return res;
@@ -826,6 +844,9 @@ export class StageManager {
     `;
 
   connectEntity(fromNode: ConnectableEntity, toNode: ConnectableEntity, isCrEdge: boolean = false) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return false;
+    }
     if (fromNode === toNode && !Settings.allowAddCycleEdge) {
       toast.warning(
         <div>
@@ -860,6 +881,9 @@ export class StageManager {
     isArcEdge: boolean = false,
   ) {
     if (fromNodes.length === 0) {
+      return false;
+    }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
       return false;
     }
     for (const fromNode of fromNodes) {

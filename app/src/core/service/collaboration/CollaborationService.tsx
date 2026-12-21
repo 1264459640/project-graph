@@ -44,6 +44,7 @@ import {
   diffStageMap,
   emptyStageMap,
   patchStageMap,
+  planStageMapApply,
   stageArrayToMap,
   stageMapToArray,
   type StageMapDoc,
@@ -166,6 +167,7 @@ export class CollaborationService implements Service {
   private ownUndoState: UndoState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
   private undoRequestSeq = 0;
   private readonly recentErrorToasts = new Map<string, number>();
+  private lastReadOnlyToastAt = 0;
   private pendingRemoteOps: Array<Extract<ServerToClientMessage, { type: "op" }>> = [];
   private baseTags: string[] = [];
   private baseReferences: Project["references"] = { sections: {}, files: [] };
@@ -544,6 +546,20 @@ export class CollaborationService implements Service {
     return this.role === "owner" || this.role === "editor";
   }
 
+  get isReadOnlyCollaborator() {
+    return this.isActive && !this.canEdit;
+  }
+
+  ensureLocalEditAllowed(): boolean {
+    if (!this.isReadOnlyCollaborator) return true;
+    const now = Date.now();
+    if (now - this.lastReadOnlyToastAt > 1000) {
+      this.lastReadOnlyToastAt = now;
+      toast.error("当前为只读权限，无法编辑");
+    }
+    return false;
+  }
+
   getState(): CollabStateSnapshot {
     return {
       status: this.status,
@@ -776,24 +792,11 @@ export class CollaborationService implements Service {
     try {
       const prevApplied = this.appliedMap;
       const currentObjects = new Map(this.project.stage.map((object) => [String(object.uuid), object]));
-      const added = new Set<string>();
-      const changed = new Set<string>();
-      const removed = new Set<string>();
-      for (const uuid of doc.order) {
-        const prev = prevApplied.objects[uuid];
-        const next = doc.objects[uuid];
-        if (next === undefined) continue;
-        if (prev === undefined) {
-          if (!currentObjects.has(uuid)) added.add(uuid);
-          continue;
-        }
-        if (!deepEqual(prev, next) && currentObjects.has(uuid)) changed.add(uuid);
-      }
-      for (const uuid of currentObjects.keys()) {
-        if (!(uuid in doc.objects)) removed.add(uuid);
-      }
-      const orderChanged = !deepEqual(prevApplied.order, doc.order);
-      const stageChanged = added.size > 0 || changed.size > 0 || removed.size > 0 || orderChanged;
+      const plan = planStageMapApply(prevApplied, doc, currentObjects.keys());
+      const added = new Set(plan.added);
+      const changed = new Set(plan.changed);
+      const removed = new Set(plan.removed);
+      const stageChanged = plan.stageChanged;
 
       if (!stageChanged) {
         if (tags) this.project.tags = tags;

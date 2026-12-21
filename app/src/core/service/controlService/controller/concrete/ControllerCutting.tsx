@@ -102,6 +102,9 @@ export class ControllerCuttingClass extends ControllerClass {
     if (!(event.button == 2 || event.button == 0 || event.button == 1)) {
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
 
     // 左键按下的
     if (event.button === 0 && Settings.mouseLeftMode === "connectAndCut") {
