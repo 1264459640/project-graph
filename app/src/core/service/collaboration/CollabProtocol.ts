@@ -215,7 +215,7 @@ export type ClientToServerMessage =
   | { type: "op"; baseVersion: number; delta: unknown; opId: string }
   | { type: "cursor"; x: number | null; y: number | null }
   | { type: "cursor_chat"; x: number | null; y: number | null; text: string }
-  | { type: "viewport"; x: number; y: number; scale: number }
+  | { type: "viewport"; x: number; y: number; scale: number; width?: number; height?: number }
   | { type: "chat"; text: string }
   | { type: "view_invite"; targetSessionId?: string | null }
   | { type: "lock_acquire"; objectIds: string[]; requestId: string }
@@ -259,7 +259,7 @@ export type ServerToClientMessage =
   | { type: "presence"; event: "join" | "leave"; presence: CollabPresence }
   | { type: "cursor"; sessionId: string; x: number | null; y: number | null }
   | { type: "cursor_chat"; sessionId: string; x: number | null; y: number | null; text: string }
-  | { type: "viewport"; sessionId: string; x: number; y: number; scale: number }
+  | { type: "viewport"; sessionId: string; x: number; y: number; scale: number; width?: number; height?: number }
   | { type: "chat"; message: ChatMessage }
   | { type: "view_invite"; sessionId: string; targetSessionId?: string | null }
   | { type: "lock_result"; requestId: string; granted: string[]; denied: LockDenied[] }

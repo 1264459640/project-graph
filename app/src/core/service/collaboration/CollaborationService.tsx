@@ -21,6 +21,7 @@ import {
 import { CollabCheckpointStore } from "./CollabCheckpointStore";
 import { LocalSaveQueue } from "./CollabLocalWorkspace";
 import { chunkCollabObjectIds } from "./CollabLimits";
+import { LatestThrottle } from "./CollabRealtime";
 import { resolveCollabHttpBase } from "./CollabTransport";
 import type {
   ChatMessage,
@@ -117,6 +118,8 @@ export type RemoteViewport = {
   x: number;
   y: number;
   scale: number;
+  width?: number;
+  height?: number;
 };
 
 export type RemoteViewportWithPresence = RemoteViewport & {
@@ -124,9 +127,12 @@ export type RemoteViewportWithPresence = RemoteViewport & {
   color: string;
 };
 
+type LocalViewport = { x: number; y: number; scale: number; width?: number; height?: number };
+type OutgoingCursor = { x: number; y: number; chatText: string | null };
+
 const CURSOR_SEND_INTERVAL_MS = 33;
 const CURSOR_CHAT_TIMEOUT_MS = 5_000;
-const VIEWPORT_SEND_INTERVAL_MS = 200;
+const VIEWPORT_SEND_INTERVAL_MS = 33;
 
 /** 根据已保存的账户服务器配置设置协作 HTTP 地址 */
 export async function prepareCollabServerBase(): Promise<string> {
@@ -175,20 +181,24 @@ export class CollaborationService implements Service {
   private reconciling = false;
   private lockInterval: ReturnType<typeof setInterval> | null = null;
   private readonly handleWindowBlur = () => {
+    this.clearCursorPresence();
     if (this.isActive) this.persistCheckpoint();
     this.releaseSelectionLocks();
   };
   private readonly handleVisibilityChange = () => {
     if (document.visibilityState === "hidden") {
+      this.clearCursorPresence();
       if (this.isActive) this.persistCheckpoint(true);
       this.releaseSelectionLocks();
     }
   };
   private readonly handlePageHide = () => {
+    this.clearCursorPresence();
     if (this.isActive) this.persistCheckpoint(true);
     this.releaseSelectionLocks();
   };
   private readonly handlePointerUp = () => {
+    this.cursorThrottle.flush();
     this.syncSelectionLocks(false);
   };
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
@@ -205,8 +215,10 @@ export class CollaborationService implements Service {
   private readonly remoteCursorChats = new Map<string, RemoteCursorChat>();
   private readonly remoteViewports = new Map<string, RemoteViewport>();
   private viewportTimer: ReturnType<typeof setInterval> | null = null;
-  private lastSentViewport: { x: number; y: number; scale: number } | null = null;
-  private lastCursorSentAt = 0;
+  private lastSentViewport: LocalViewport | null = null;
+  private readonly cursorThrottle = new LatestThrottle<OutgoingCursor>(CURSOR_SEND_INTERVAL_MS, (cursor) => {
+    this.sendCursorPayload(cursor);
+  });
   private lastLocalCursor: RemoteCursor | null = null;
   private cursorChatInput: HTMLInputElement | null = null;
   private cursorChatTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -592,6 +604,7 @@ export class CollaborationService implements Service {
   }
 
   private resetRoomRuntimeState() {
+    this.cursorThrottle.cancel();
     this.remoteViewports.clear();
     this.chats = [];
     this.editRequests = [];
@@ -1320,6 +1333,8 @@ export class CollaborationService implements Service {
           x: msg.x,
           y: msg.y,
           scale: msg.scale,
+          ...(msg.width !== undefined ? { width: msg.width } : {}),
+          ...(msg.height !== undefined ? { height: msg.height } : {}),
         });
         this.project.loop();
         break;
@@ -1499,20 +1514,34 @@ export class CollaborationService implements Service {
     }
   }
 
-  private currentViewport() {
+  private currentViewport(): LocalViewport {
     const camera = this.project.camera;
     const x = Number.isFinite(camera.location.x) ? Math.round(camera.location.x * 100) / 100 : 0;
     const y = Number.isFinite(camera.location.y) ? Math.round(camera.location.y * 100) / 100 : 0;
     const rawScale = Number.isFinite(camera.currentScale) ? camera.currentScale : 1;
     const scale = Math.min(100_000, Math.max(0.0001, Math.round(rawScale * 10000) / 10000));
-    return { x, y, scale };
+    const viewport: LocalViewport = { x, y, scale };
+    const width = Math.round(this.project.renderer.w);
+    const height = Math.round(this.project.renderer.h);
+    if (Number.isFinite(width) && width > 0) viewport.width = width;
+    if (Number.isFinite(height) && height > 0) viewport.height = height;
+    return viewport;
   }
 
   private pushViewport() {
     if (!this.isActive || !this.transport.connected) return;
     const vp = this.currentViewport();
     const last = this.lastSentViewport;
-    if (last && last.x === vp.x && last.y === vp.y && last.scale === vp.scale) return;
+    if (
+      last &&
+      last.x === vp.x &&
+      last.y === vp.y &&
+      last.scale === vp.scale &&
+      last.width === vp.width &&
+      last.height === vp.height
+    ) {
+      return;
+    }
     this.lastSentViewport = vp;
     this.transport.send({ type: "viewport", ...vp });
   }
@@ -1986,24 +2015,39 @@ export class CollaborationService implements Service {
     this.lastLockedSelection = [];
   }
 
+  private sendCursorPayload(cursor: OutgoingCursor) {
+    if (!this.isActive || !this.transport.connected) return;
+    this.transport.send({ type: "cursor", x: cursor.x, y: cursor.y });
+    if (cursor.chatText !== null) {
+      this.sendCursorChat(cursor.chatText, { x: cursor.x, y: cursor.y });
+    }
+  }
+
+  private clearCursorPresence() {
+    this.cursorThrottle.cancel();
+    if (this.isActive && this.transport.connected) {
+      this.transport.send({ type: "cursor", x: null, y: null });
+    }
+  }
+
   private readonly handlePointerMove = (event: PointerEvent) => {
     if (!this.isActive || !this.transport.connected) return;
-    const now = performance.now();
-    if (now - this.lastCursorSentAt < CURSOR_SEND_INTERVAL_MS) return;
-    this.lastCursorSentAt = now;
     const viewLocation = this.project.canvas.clientToView(event.clientX, event.clientY);
     const worldLocation = this.project.renderer.transformView2World(viewLocation);
     if (!Number.isFinite(worldLocation.x) || !Number.isFinite(worldLocation.y)) return;
     this.lastLocalCursor = { sessionId: this.sessionId ?? "", x: worldLocation.x, y: worldLocation.y };
-    this.transport.send({ type: "cursor", x: worldLocation.x, y: worldLocation.y });
     if (this.cursorChatInput) {
       this.positionCursorChatInput(this.lastLocalCursor);
-      this.sendCursorChat(this.cursorChatInput.value, this.lastLocalCursor);
     }
+    this.cursorThrottle.push({
+      x: worldLocation.x,
+      y: worldLocation.y,
+      chatText: this.cursorChatInput ? this.cursorChatInput.value : null,
+    });
   };
 
   private readonly handlePointerLeave = () => {
-    if (this.isActive && this.transport.connected) this.transport.send({ type: "cursor", x: null, y: null });
+    this.clearCursorPresence();
   };
 
   private get selfPresence() {
@@ -2091,6 +2135,7 @@ export class CollaborationService implements Service {
       toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
     }
     this.releaseSelectionLocks();
+    this.cursorThrottle.cancel();
     this.stopViewportBroadcast();
     this.transport.disconnect();
     this.resetRoomRuntimeState();

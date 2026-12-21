@@ -119,8 +119,10 @@ export class Renderer {
     const margin = 80;
     for (const viewport of viewports) {
       const scale = Math.max(viewport.scale > 0 ? viewport.scale : 1, 0.0001);
-      const halfW = Math.min(this.w / 2 / scale, 10_000_000);
-      const halfH = Math.min(this.h / 2 / scale, 10_000_000);
+      const sourceWidth = viewport.width && viewport.width > 0 ? viewport.width : this.w;
+      const sourceHeight = viewport.height && viewport.height > 0 ? viewport.height : this.h;
+      const halfW = Math.min(sourceWidth / 2 / scale, 10_000_000);
+      const halfH = Math.min(sourceHeight / 2 / scale, 10_000_000);
       const topLeft = this.transformWorld2View(new Vector(viewport.x - halfW, viewport.y - halfH));
       const bottomRight = this.transformWorld2View(new Vector(viewport.x + halfW, viewport.y + halfH));
       const rawX = Math.min(topLeft.x, bottomRight.x);
