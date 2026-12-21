@@ -10,6 +10,15 @@ projectStatus:
   stashed: Disimpan sementara
   unsaved: Perubahan belum disimpan
 
+projectTabs:
+  actions:
+    saving: "Menyimpan {{title}}"
+    save: "Simpan {{title}}"
+    close: "Tutup {{title}}"
+  savingWarning: Sedang menyimpan. Tunggu hingga selesai sebelum melakukan tindakan lain.
+  unsavedWarning: Belum disimpan!
+  noResource: Tidak ada proyek
+
 welcome:
   slogan: Perangkat Lunak Pemetaan Kerangka Berpikir Berbasis Teori Graf
   slogans:

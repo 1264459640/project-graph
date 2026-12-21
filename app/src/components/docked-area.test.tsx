@@ -115,6 +115,18 @@ it("only insets top groups and gives narrow splits their own row to keep tabs ac
   expect(bars[0].style.paddingLeft).toBe("120px");
 });
 
+it("scales the minimum tab width with the UI scale when deciding whether to use the second row", async () => {
+  container.style.setProperty("--pg-ui-scale", "1.5");
+  space = new DOMRect(120, 8, 140, 40);
+  await render();
+  const bar = container.querySelector<HTMLElement>("[data-pg-window-top-tabs]")!;
+  expect(bar.hasAttribute("data-pg-tabs-separate-row")).toBe(true);
+
+  container.style.setProperty("--pg-ui-scale", "1");
+  updateLayout();
+  expect(bar.hasAttribute("data-pg-tabs-separate-row")).toBe(false);
+});
+
 it("drags the window from titlebar space while leaving tab mouse events alone", async () => {
   await render();
   const bar = container.querySelector<HTMLElement>("[data-pg-window-top-tabs]")!;

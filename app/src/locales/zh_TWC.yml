@@ -10,6 +10,15 @@ projectStatus:
   stashed: 已暫存
   unsaved: 有未儲存的修改
 
+projectTabs:
+  actions:
+    saving: "正在儲存 {{title}}"
+    save: "儲存 {{title}}"
+    close: "關閉 {{title}}"
+  savingWarning: 正在儲存中，請勿擅自做多餘的操作
+  unsavedWarning: 未儲存！
+  noResource: 無專案
+
 welcome:
   slogan: 基於圖論的思維框架圖繪製軟體
   slogans:

@@ -20,6 +20,15 @@ projectStatus:
   stashed: 已暫存
   unsaved: 有未保存的修改
 
+projectTabs:
+  actions:
+    saving: "正在保存 {{title}}"
+    save: "保存 {{title}}"
+    close: "關閉 {{title}}"
+  savingWarning: 正在保存中，請勿擅自做多餘的操作
+  unsavedWarning: 未保存！
+  noResource: 無項目
+
 welcome:
   aboutDescription: 用節點連接想法，用圖譜整理知識。Project Graph 為頭腦風暴、知識管理和項目規劃提供自由畫布，通過連線與自動佈局，讓複雜思路變得清晰。
   slogan: 基於圖論的思維框架圖繪製軟件
