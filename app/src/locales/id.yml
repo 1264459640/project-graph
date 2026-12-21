@@ -2510,6 +2510,9 @@ keyBinds:
       Ekspor struktur jaringan yang dipilih ke format diagram Mermaid dan salin ke clipboard
       Dapat ditempel di editor yang mendukung Mermaid
       Catatan tombol pintas default: shift e di mana e singkatan dari Export (ekspor), n singkatan dari Network (jaringan), m singkatan dari Mermaid
+  openMCPSettings:
+    title: Pengaturan MCP
+    description: Konfigurasikan dan kelola server MCP desktop
 
 sounds:
   soundEnabled: Sakelar Suara
@@ -2533,3 +2536,54 @@ projectOwnership:
   releaseFailedMessage: "Proyek telah ditutup, tetapi kunci kepemilikannya tidak dapat dilepaskan. Pilih Coba lagi untuk mencoba lagi.\n\nKesalahan: {{error}}"
   retry: Coba lagi
   ok: OK
+
+mcpSettings:
+  windowTitle: Pengaturan MCP
+  startupError: "Server MCP desktop tidak tersedia: {{error}}"
+  statusError: "Gagal membaca status MCP desktop: {{error}}"
+  actionError: "Gagal memperbarui server MCP desktop: {{error}}"
+  status:
+    disabled: Nonaktif
+    checking: Memeriksa
+    running: Berjalan
+    unavailable: Tidak tersedia
+  title: Project Graph MCP
+  description: Izinkan klien AI eksternal membaca dan mengoperasikan proyek yang sedang terbuka tanpa memasukkan jalur proyek.
+  refreshStatus: Muat ulang status
+  retryHint: Server MCP desktop tidak berjalan. Periksa apakah port sedang digunakan, lalu coba mulai lagi.
+  retryStart: Coba mulai lagi
+  errors:
+    portConflict: "Port 47615 sudah digunakan. Tutup program yang memakai port tersebut, lalu coba mulai lagi."
+    serverStopped: Server MCP desktop berhenti secara tidak terduga. Anda dapat mencoba memulainya lagi.
+    statusUnavailable: Status MCP desktop tidak dapat dibaca. Silakan coba lagi.
+    unknown: Detail kesalahan tidak tersedia. Silakan coba lagi.
+  toggle:
+    title: Aktifkan MCP desktop
+    description: Jika dinonaktifkan, permintaan MCP eksternal tidak lagi dilayani. Mengaktifkannya kembali langsung berlaku tanpa memulai ulang aplikasi.
+    ariaLabel: Aktifkan MCP desktop
+  info:
+    currentProject: Proyek saat ini
+    noProject: Belum ada proyek terbuka
+    draft: Draf sementara
+    focusedProject: Proyek yang sedang difokuskan
+    openProjectHint: Buka proyek untuk mengoperasikan kanvasnya
+    tools: Alat yang tersedia
+    toolCount: "{{count}} alat"
+    toolBreakdown: "{{builtIn}} bawaan + {{custom}} khusus"
+    transport: Transportasi
+    transportValue: Streamable HTTP
+    protocol: Protokol MCP 2025-03-26
+    scope: Cakupan akses
+    scopeValue: Hanya loopback lokal
+    scopeDetail: Tidak mendengarkan alamat LAN atau publik
+  connection:
+    title: Alamat koneksi
+    description: Masukkan alamat Streamable HTTP ini di klien MCP.
+    addressCopied: Alamat MCP disalin
+    copyAddress: Salin alamat
+  clientConfig:
+    title: Konfigurasi klien MCP
+    description: Salin dan tempel ke konfigurasi klien MCP yang mendukung Streamable HTTP.
+    copied: Konfigurasi klien MCP disalin
+    copyJson: Salin JSON
+  footer: "Server MCP desktop berhenti bersama Project Graph dan hanya menerima koneksi loopback lokal; setelah berpindah proyek, klien eksternal selalu mengoperasikan proyek yang sedang difokuskan. Jika port sedang digunakan, selesaikan konfliknya lalu pilih Coba mulai lagi tanpa memulai ulang aplikasi."

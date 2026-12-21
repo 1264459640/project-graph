@@ -2030,6 +2030,9 @@ keyBinds:
       Export the selected net structure as Mermaid diagram format and copy to clipboard
       Can be pasted in editors that support Mermaid
       Default shortcut note: shift e where e stands for Export, n stands for Network, m stands for Mermaid
+  openMCPSettings:
+    title: MCP Settings
+    description: Configure and manage the desktop MCP server
   
 effects:
   RectangleLittleNoteEffect:
@@ -2579,3 +2582,54 @@ projectOwnership:
   releaseFailedMessage: "The Project was closed, but its ownership lock could not be released. Select Retry to try again.\n\nError: {{error}}"
   retry: Retry
   ok: OK
+
+mcpSettings:
+  windowTitle: MCP Settings
+  startupError: "Desktop MCP server is unavailable: {{error}}"
+  statusError: "Failed to read desktop MCP status: {{error}}"
+  actionError: "Failed to update desktop MCP server: {{error}}"
+  status:
+    disabled: Disabled
+    checking: Checking
+    running: Running
+    unavailable: Unavailable
+  title: Project Graph MCP
+  description: Let external AI clients read and operate the currently open project without passing a project path.
+  refreshStatus: Refresh status
+  retryHint: The desktop MCP server is not running. Check whether the port is occupied, then try again.
+  retryStart: Retry start
+  errors:
+    portConflict: "Port 47615 is already in use. Close the program using it, then retry start."
+    serverStopped: The desktop MCP server stopped unexpectedly. You can retry start.
+    statusUnavailable: Unable to read the desktop MCP status. Please retry.
+    unknown: No error details were provided. Please retry.
+  toggle:
+    title: Enable desktop MCP
+    description: When disabled, external MCP requests are no longer accepted. Re-enabling takes effect immediately without restarting the app.
+    ariaLabel: Enable desktop MCP
+  info:
+    currentProject: Current project
+    noProject: No project open
+    draft: Temporary draft
+    focusedProject: Focused project
+    openProjectHint: Open a project to operate on its canvas
+    tools: Available tools
+    toolCount: "{{count}} tools"
+    toolBreakdown: "{{builtIn}} built-in + {{custom}} dedicated"
+    transport: Transport
+    transportValue: Streamable HTTP
+    protocol: MCP protocol 2025-03-26
+    scope: Access scope
+    scopeValue: Loopback only
+    scopeDetail: Does not listen on LAN or public addresses
+  connection:
+    title: Connection URL
+    description: Enter this Streamable HTTP URL in your MCP client.
+    addressCopied: MCP URL copied
+    copyAddress: Copy URL
+  clientConfig:
+    title: MCP client configuration
+    description: Copy and paste this into an MCP client configuration that supports Streamable HTTP.
+    copied: MCP client configuration copied
+    copyJson: Copy JSON
+  footer: "The desktop MCP server exits with Project Graph and accepts loopback connections only; external clients always operate on the currently focused project. If the port is occupied, resolve the conflict and select Retry start; no app restart is required."

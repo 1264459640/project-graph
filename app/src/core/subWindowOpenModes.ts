@@ -6,6 +6,7 @@ export type SubWindowOpenMode = (typeof SUB_WINDOW_OPEN_MODES)[number];
 export const SUB_WINDOW_IDS = [
   "AIToolsWindow",
   "AIWindow",
+  "MCPSettingsWindow",
   "AttachmentsWindow",
   "AutoCompleteWindow",
   "LogicNodePanel",
@@ -49,6 +50,7 @@ export const subWindowOpenModeSchema = z.enum(SUB_WINDOW_OPEN_MODES);
 export const DEFAULT_SUB_WINDOW_OPEN_MODES = {
   AIToolsWindow: "floating",
   AIWindow: "dockedRight",
+  MCPSettingsWindow: "floating",
   AttachmentsWindow: "dockedRight",
   AutoCompleteWindow: "floating",
   LogicNodePanel: "floating",

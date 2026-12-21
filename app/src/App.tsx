@@ -6,6 +6,11 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog } from "@/components/ui/dialog";
 import { Project, ProjectState } from "@/core/Project";
+import {
+  ensureDesktopMcpRuntimeListener,
+  getDesktopMcpStatusErrorKey,
+  setDesktopMcpEnabled,
+} from "@/core/DesktopMcpRuntime";
 import { isResourceTab, Tab } from "@/core/Tab";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { GlobalMenu, onNewDraft } from "@/core/service/GlobalMenu";
@@ -31,6 +36,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { arch, platform, version } from "@tauri-apps/plugin-os";
 import { restoreStateCurrent, saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
+import i18next from "i18next";
 import { useAtom } from "jotai";
 import { Copy, Minus, Pin, PinOff, Square, X } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -75,6 +81,23 @@ export default function App() {
   // const { t } = useTranslation("app");
 
   useEffect(() => {
+    void ensureDesktopMcpRuntimeListener()
+      .then(() => setDesktopMcpEnabled(Settings.aiDesktopMcpEnabled))
+      .then((status) => {
+        const errorKey = getDesktopMcpStatusErrorKey(status);
+        if (errorKey) {
+          toast.error(
+            i18next.t("startupError", {
+              ns: "mcpSettings",
+              error: i18next.t(errorKey, { ns: "mcpSettings" }),
+            }),
+          );
+        }
+      })
+      .catch((error) => {
+        window.dispatchEvent(new ErrorEvent("error", { error }));
+      });
+
     // 设置兼容性提示依赖 Dialog UI，必须在应用挂载后再触发。
     void flushSettingsLoadErrors();
 

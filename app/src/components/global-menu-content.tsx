@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/menubar";
 import { Project } from "@/core/Project";
 import { KeyBindsUI } from "@/core/service/controlService/shortcutKeysEngine/KeyBindsUI";
-import { allKeyBinds } from "@/core/service/controlService/shortcutKeysEngine/shortcutKeysRegister";
+import { getGlobalMenuAction } from "@/core/service/controlService/shortcutKeysEngine/shortcutKeysRegister";
 import { RecentFileManager } from "@/core/service/dataFileService/RecentFileManager";
 import { onOpenFile } from "@/core/service/GlobalMenu";
 import { Settings } from "@/core/service/Settings";
@@ -44,7 +44,7 @@ function resolveIcon(itemId: string, iconName?: string): ReactNode {
     const Comp = (LucideIcons as unknown as Record<string, ComponentType<LucideProps>>)[iconName];
     if (Comp) return <Comp />;
   }
-  const kb = allKeyBinds.find((k) => k.id === itemId);
+  const kb = getGlobalMenuAction(itemId);
   if (kb?.icon) {
     const Comp = kb.icon;
     return <Comp />;
@@ -114,7 +114,7 @@ export default function GlobalMenuContent() {
 
     if (item.type === "sub") {
       const uiKb = KeyBindsUI.getUIKeyBind(item.id);
-      const staticKb = allKeyBinds.find((k) => k.id === item.id);
+      const staticKb = getGlobalMenuAction(item.id);
       const whenFn = uiKb?.when ?? staticKb?.when;
       const whenOk = whenFn ? whenFn(activeProject) : true;
       const enabled = whenOk !== false;
@@ -131,7 +131,7 @@ export default function GlobalMenuContent() {
 
     if (item.type === "item") {
       const uiKb = KeyBindsUI.getUIKeyBind(item.id);
-      const staticKb = allKeyBinds.find((k) => k.id === item.id);
+      const staticKb = getGlobalMenuAction(item.id);
       const onClick = uiKb?.onPress ?? staticKb?.onPress;
       const shortcut = uiKb?.key ? formatKeyBindSequenceToString(uiKb.key, "+", ",") : undefined;
       const whenFn = uiKb?.when ?? staticKb?.when;
@@ -155,7 +155,7 @@ export default function GlobalMenuContent() {
     if (isMac && nativeMenuReady && nativeMacosMenuIds.has(top.id)) return null;
     if (!isVisible(top)) return null;
     const uiKb = KeyBindsUI.getUIKeyBind(top.id);
-    const staticKb = allKeyBinds.find((k) => k.id === top.id);
+    const staticKb = getGlobalMenuAction(top.id);
     const whenFn = uiKb?.when ?? staticKb?.when;
     const whenOk = whenFn ? whenFn(activeProject) : true;
     const enabled = whenOk !== false;
