@@ -186,6 +186,7 @@ export default function WelcomeWindow({ tabId }: { tabId: string }) {
 
   async function refresh() {
     setIsLoading(true);
+    await RecentFileManager.validAndRefreshRecentFiles();
     await RecentFileManager.sortTimeRecentFiles();
     setRecentFiles(await RecentFileManager.getRecentFiles());
     setIsLoading(false);
