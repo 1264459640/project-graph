@@ -172,7 +172,7 @@ export const ProjectTabs = memo(function ProjectTabs({
       data-pg-tab-bar
       data-pg-tab-group-bar-id={groupId}
       className={cn(
-        "border-border/60 bg-card pointer-events-auto relative z-10 h-8 w-full overflow-hidden border-b",
+        "border-border/60 bg-background pointer-events-auto relative z-10 h-8 w-full overflow-hidden rounded-full border-b [corner-shape:round] sm:h-10",
         isClassroomMode && "opacity-0",
       )}
     >
@@ -363,7 +363,7 @@ export const ProjectTabs = memo(function ProjectTabs({
               data-pg-tab-fade={side}
               style={{ width: TAB_FADE_WIDTH }}
               className={cn(
-                "from-card via-card/65 pointer-events-none absolute inset-y-0 z-10 to-transparent",
+                "from-background via-background/65 pointer-events-none absolute inset-y-0 z-10 to-transparent",
                 side === "left" ? "left-0 bg-gradient-to-r" : "right-0 bg-gradient-to-l",
               )}
             />
