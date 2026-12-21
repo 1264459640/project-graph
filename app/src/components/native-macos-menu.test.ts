@@ -27,7 +27,10 @@ vi.mock("@/core/service/Settings", () => ({ Settings: { use: () => [state.config
 vi.mock("@/core/service/controlService/shortcutKeysEngine/KeyBindsUI", () => ({
   KeyBindsUI: { getUIKeyBind: (id: string) => state.bindings.get(id) },
 }));
-vi.mock("@/core/service/controlService/shortcutKeysEngine/shortcutKeysRegister", () => ({ allKeyBinds: [] }));
+vi.mock("@/core/service/controlService/shortcutKeysEngine/shortcutKeysRegister", () => ({
+  allKeyBinds: [],
+  getGlobalMenuAction: (id: string) => state.bindings.get(id),
+}));
 vi.mock("@/state", () => ({ activeResourceTabAtom: {}, store: { get: () => state.project } }));
 vi.mock("jotai", () => ({ useAtomValue: () => state.project }));
 vi.mock("react", () => ({

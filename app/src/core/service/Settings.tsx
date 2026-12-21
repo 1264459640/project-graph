@@ -133,7 +133,7 @@ export const settingsSchema = z.object({
   aiContextWindow: z.number().int().nonnegative().default(0),
   aiShowTokenCount: z.boolean().default(false),
   aiAutoApproveMcpTools: z.boolean().default(false),
-  aiDesktopMcpEnabled: z.boolean().default(true),
+  aiDesktopMcpEnabled: z.boolean().default(false),
   mouseRightDragBackground: z.union([z.literal("cut"), z.literal("moveCamera")]).default("cut"),
   enableSpaceKeyMouseLeftDrag: z.boolean().default(true),
   enableDragAutoAlign: z.boolean().default(false),

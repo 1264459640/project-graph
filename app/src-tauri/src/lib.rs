@@ -87,7 +87,7 @@ pub fn run() {
                 app.handle().clone(),
             )?);
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            app.manage(desktop_mcp::DesktopMcpServerManager::start(
+            app.manage(desktop_mcp::DesktopMcpServerManager::new(
                 app.handle().clone(),
             ));
             #[cfg(debug_assertions)]
@@ -143,6 +143,8 @@ pub fn run() {
             desktop_mcp::notify_desktop_mcp_frontend_ready,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             desktop_mcp::get_desktop_mcp_status,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            desktop_mcp::set_desktop_mcp_enabled,
             cmd::fs::read_folder_structure,
             cmd::fs::exists,
             cmd::fs::read_folder,

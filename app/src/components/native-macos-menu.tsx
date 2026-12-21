@@ -1,7 +1,7 @@
 import { Project } from "@/core/Project";
 import { Settings } from "@/core/service/Settings";
 import { KeyBindsUI } from "@/core/service/controlService/shortcutKeysEngine/KeyBindsUI";
-import { allKeyBinds } from "@/core/service/controlService/shortcutKeysEngine/shortcutKeysRegister";
+import { getGlobalMenuAction } from "@/core/service/controlService/shortcutKeysEngine/shortcutKeysRegister";
 import { activeResourceTabAtom, store } from "@/state";
 import { Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
 import { invoke } from "@tauri-apps/api/core";
@@ -32,7 +32,7 @@ function currentProject() {
 }
 
 function command(id: string) {
-  return KeyBindsUI.getUIKeyBind(id) ?? allKeyBinds.find((item) => item.id === id);
+  return KeyBindsUI.getUIKeyBind(id) ?? getGlobalMenuAction(id);
 }
 
 export default function NativeMacosMenu({ onReady }: { onReady: (ready: boolean) => void }) {

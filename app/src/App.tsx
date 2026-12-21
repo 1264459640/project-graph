@@ -6,8 +6,11 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog } from "@/components/ui/dialog";
 import { Project, ProjectState } from "@/core/Project";
-import { closeProjectTabWithConfirmation } from "@/core/ProjectClose";
-import { ensureDesktopMcpRuntimeListener, getDesktopMcpStatus } from "@/core/DesktopMcpRuntime";
+import {
+  ensureDesktopMcpRuntimeListener,
+  getDesktopMcpStatusErrorKey,
+  setDesktopMcpEnabled,
+} from "@/core/DesktopMcpRuntime";
 import { isResourceTab, Tab } from "@/core/Tab";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { GlobalMenu, onNewDraft } from "@/core/service/GlobalMenu";
@@ -21,6 +24,7 @@ import {
 import {
   activeClickThroughShortcutAtom,
   activeResourceTabAtom,
+  activeTabAtom,
   isClassroomModeAtom,
   isWindowAlwaysOnTopAtom,
   isWindowMaxsizedAtom,
@@ -32,6 +36,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { arch, platform, version } from "@tauri-apps/plugin-os";
 import { restoreStateCurrent, saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
+import i18next from "i18next";
 import { useAtom } from "jotai";
 import { Copy, Minus, Pin, PinOff, Square, X } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -52,6 +57,7 @@ export default function App() {
   const [_, _setMaximized] = useAtom(isWindowMaxsizedAtom);
 
   const [tabs, setTabs] = useAtom(tabsAtom);
+  const [, setActiveTab] = useAtom(activeTabAtom);
   const [activeResourceTab] = useAtom(activeResourceTabAtom);
   // const [isWide, setIsWide] = useState(false);
   const [telemetryEventSent, setTelemetryEventSent] = useState(false);
@@ -76,9 +82,17 @@ export default function App() {
 
   useEffect(() => {
     void ensureDesktopMcpRuntimeListener()
-      .then(async () => {
-        const status = await getDesktopMcpStatus();
-        if (status?.error) toast.error(`桌面端 MCP 服务不可用：${status.error}`);
+      .then(() => setDesktopMcpEnabled(Settings.aiDesktopMcpEnabled))
+      .then((status) => {
+        const errorKey = getDesktopMcpStatusErrorKey(status);
+        if (errorKey) {
+          toast.error(
+            i18next.t("startupError", {
+              ns: "mcpSettings",
+              error: i18next.t(errorKey, { ns: "mcpSettings" }),
+            }),
+          );
+        }
       })
       .catch((error) => {
         window.dispatchEvent(new ErrorEvent("error", { error }));
@@ -317,9 +331,22 @@ export default function App() {
 
   const closeTab = async (tab: Tab) => {
     if (tab instanceof Project) {
-      const outcome = await closeProjectTabWithConfirmation(tab);
-      if (outcome === "cancelled") throw new Error("取消操作");
-      return;
+      if (tab.projectState === ProjectState.Stashed) {
+        toast("文件还没有保存，但已经暂存，在“最近打开的文件”中可恢复文件");
+      } else if (tab.projectState === ProjectState.Unsaved) {
+        // 切换到这个文件
+        setActiveTab(tab);
+        const response = await Dialog.buttons("是否保存更改？", decodeURI(tab.uri.toString()), [
+          { id: "cancel", label: "取消", variant: "ghost" },
+          { id: "discard", label: "不保存", variant: "destructive" },
+          { id: "save", label: "保存" },
+        ]);
+        if (response === "save") {
+          await tab.save();
+        } else if (response === "cancel") {
+          throw new Error("取消操作");
+        }
+      }
     }
     await TabWorkspace.close(tab.id);
   };

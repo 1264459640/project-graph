@@ -66,7 +66,6 @@ import {
   Pentagon,
   Percent,
   PictureInPicture2,
-  Plug,
   Presentation,
   Ratio,
   RefreshCcw,
@@ -271,6 +270,5 @@ export const settingsIcons = {
   maxFpsUnfocused: Timer,
   aiContextWindow: Gauge,
   aiAutoApproveMcpTools: ShieldCheck,
-  aiDesktopMcpEnabled: Plug,
   aiCustomHeaders: Braces,
 };

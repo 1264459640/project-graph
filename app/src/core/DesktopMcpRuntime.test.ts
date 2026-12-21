@@ -266,7 +266,12 @@ import { activeResourceTabAtom, activeTabAtom, store, tabsAtom } from "@/state";
 import { Vector } from "@graphif/data-structures";
 import { Rectangle } from "@graphif/shapes";
 import { URI } from "vscode-uri";
-import { desktopMcpRuntimeTestApi, ensureDesktopMcpRuntimeListener, getDesktopMcpStatus } from "./DesktopMcpRuntime";
+import {
+  desktopMcpRuntimeTestApi,
+  ensureDesktopMcpRuntimeListener,
+  getDesktopMcpStatus,
+  getDesktopMcpStatusErrorKey,
+} from "./DesktopMcpRuntime";
 import { TabWorkspace } from "./TabWorkspace";
 
 type Snapshot = {
@@ -573,6 +578,42 @@ afterEach(() => {
 });
 
 describe("DesktopMcpRuntime", () => {
+  it("maps structured desktop MCP status errors to localized message keys", () => {
+    expect(getDesktopMcpStatusErrorKey(undefined)).toBeUndefined();
+    expect(getDesktopMcpStatusErrorKey({ running: false, url: "", error: null })).toBeUndefined();
+    expect(
+      getDesktopMcpStatusErrorKey({
+        running: false,
+        url: "",
+        error: "address already in use",
+        errorCode: "PORT_CONFLICT",
+      }),
+    ).toBe("errors.portConflict");
+    expect(
+      getDesktopMcpStatusErrorKey({
+        running: false,
+        url: "",
+        error: "exited unexpectedly",
+        errorCode: "SERVER_STOPPED",
+      }),
+    ).toBe("errors.serverStopped");
+    expect(
+      getDesktopMcpStatusErrorKey({
+        running: false,
+        url: "",
+        error: "status is unavailable",
+        errorCode: "STATUS_UNAVAILABLE",
+      }),
+    ).toBe("errors.statusUnavailable");
+    expect(
+      getDesktopMcpStatusErrorKey({
+        running: false,
+        url: "",
+        error: "unknown backend failure",
+      }),
+    ).toBe("errors.unknown");
+  });
+
   it("discovers no active project without creating one and rejects project-scoped tools", async () => {
     await expect(callTool("get_current_project")).resolves.toEqual({
       structured: { project: null },
@@ -736,6 +777,117 @@ describe("DesktopMcpRuntime", () => {
     });
     expect(fixture.project.stage).toContain(createdEdge);
     expect(mocks.saveReferences).toHaveBeenCalled();
+  });
+
+  it("rejects locked targets for every custom mutation before changing state", async () => {
+    const first = makeNode("first", 10, 20);
+    const second = makeNode("second", 200, 40);
+    const line = makeEdge("line", [first, second]);
+    second.lockedBySection = true;
+    line.lockedBySection = true;
+    const fixture = createFixture("draft:locked-custom", [first, second, line]);
+    activate([fixture.project]);
+    const firstRef = fixture.references.getOrCreateRef(first);
+    const secondRef = fixture.references.getOrCreateRef(second);
+    const lineRef = fixture.references.getOrCreateRef(line);
+    mocks.MultiTargetUndirectedEdge.createFromSomeEntity.mockClear();
+
+    await expect(callTool("create_section", { refs: [firstRef, secondRef], title: "Grouped" })).rejects.toMatchObject({
+      code: "OBJECT_LOCKED",
+    });
+    await expect(callTool("create_undirected_edge", { refs: [firstRef, secondRef] })).rejects.toMatchObject({
+      code: "OBJECT_LOCKED",
+    });
+    await expect(callTool("reverse_edges", { refs: [lineRef] })).rejects.toMatchObject({
+      code: "OBJECT_LOCKED",
+    });
+    await expect(callTool("layout_graph", { refs: [firstRef, secondRef] })).rejects.toMatchObject({
+      code: "OBJECT_LOCKED",
+    });
+    await expect(callTool("toggle_checkmark", { ref: secondRef })).rejects.toMatchObject({
+      code: "OBJECT_LOCKED",
+    });
+
+    expect(fixture.project.sectionPackManager.packEntityToSection).not.toHaveBeenCalled();
+    expect(mocks.MultiTargetUndirectedEdge.createFromSomeEntity).not.toHaveBeenCalled();
+    expect(fixture.project.nodeConnector.reverseEdges).not.toHaveBeenCalled();
+    expect(second.rename).not.toHaveBeenCalled();
+    expect(second.text).toBe("second");
+    expect(line.source).toBe(first);
+    expect(line.target).toBe(second);
+    expect(fixture.historyManager.recordStep).not.toHaveBeenCalled();
+  });
+
+  it("rejects locked targets for every mutating built-in tool exposed through MCP", async () => {
+    const locked = makeNode("locked", 0, 0, { selected: true });
+    const other = makeNode("other", 200, 0);
+    const line = makeEdge("line", [locked, other]);
+    const image: any = new mocks.ImageNode();
+    image.uuid = "locked-image";
+    image.collisionBox = createBox(400, 0, 100, 100);
+    image.lockedBySection = true;
+    locked.lockedBySection = true;
+    line.lockedBySection = true;
+    const fixture = createFixture("draft:locked-builtins", [locked, other, line, image]);
+    activate([fixture.project]);
+    const lockedRef = fixture.references.getOrCreateRef(locked);
+    const otherRef = fixture.references.getOrCreateRef(other);
+    const lineRef = fixture.references.getOrCreateRef(line);
+    const imageRef = fixture.references.getOrCreateRef(image);
+
+    const calls: Array<[string, Record<string, any>]> = [
+      ["delete_node", { ref: lockedRef }],
+      ["delete_node", { ref: otherRef }],
+      ["delete_nodes", { refs: [otherRef, lockedRef] }],
+      ["delete_selected_nodes", {}],
+      ["delete_all_nodes", {}],
+      ["edit_text_node", { ref: lockedRef, data: { text: "changed" } }],
+      ["edit_image_node", { ref: imageRef, data: { isBackground: true } }],
+      ["auto_layout_dag", { refs: [otherRef, lockedRef] }],
+      ["batch_change_color", { refs: [otherRef, lockedRef], color: [1, 2, 3, 1] }],
+      ["change_edge_text", { edgeRef: lineRef, text: "changed" }],
+      ["create_edges", { edges: [{ sourceRef: otherRef, targetRef: lockedRef, text: "new edge" }] }],
+      ["expand_node_tree_from_node", { ref: lockedRef, text: "child" }],
+      ["breadth_expand_node", { ref: lockedRef, texts: ["child"] }],
+      ["depth_expand_node", { ref: lockedRef, texts: ["child"] }],
+      ["sort_selected_nodes_by_y", { current_order: ["locked"], desired_order: ["locked"] }],
+      ["sort_selected_nodes_by_x", { current_order: ["locked"], desired_order: ["locked"] }],
+    ];
+
+    for (const [name, input] of calls) {
+      await expect(callTool(name, input)).rejects.toMatchObject({ code: "OBJECT_LOCKED" });
+    }
+
+    expect(fixture.project.stage).toEqual([locked, other, line, image]);
+    expect(locked.text).toBe("locked");
+    expect(line.text).toBe("");
+    expect(fixture.historyManager.recordStep).not.toHaveBeenCalled();
+  });
+
+  it("rejects deleting an unlocked Section when its collapsed child is locked", async () => {
+    const outer: any = new mocks.Section();
+    outer.uuid = "outer-section";
+    outer.collisionBox = createBox(0, 0, 300, 200);
+    outer.isCollapsed = true;
+    outer.lockedBySection = false;
+    const inner: any = new mocks.Section();
+    inner.uuid = "inner-section";
+    inner.collisionBox = createBox(20, 20, 100, 80);
+    inner.lockedBySection = true;
+    inner.parentSection = outer;
+    outer.children = [inner];
+    const fixture = createFixture("draft:locked-section-child", [outer, inner]);
+    activate([fixture.project]);
+    const outerRef = fixture.references.getOrCreateRef(outer);
+    const deleteEntities = vi.spyOn(fixture.project.stageManager, "deleteEntities");
+
+    await expect(callTool("delete_node", { ref: outerRef })).rejects.toMatchObject({ code: "OBJECT_LOCKED" });
+    await expect(callTool("delete_nodes", { refs: [outerRef] })).rejects.toMatchObject({ code: "OBJECT_LOCKED" });
+    outer.isSelected = true;
+    await expect(callTool("delete_selected_nodes", {})).rejects.toMatchObject({ code: "OBJECT_LOCKED" });
+
+    expect(deleteEntities).not.toHaveBeenCalled();
+    expect(fixture.historyManager.recordStep).not.toHaveBeenCalled();
   });
 
   it("reverses and deletes edges only after validating every target", async () => {
