@@ -19,6 +19,7 @@ import {
   uploadCollabAttachment,
 } from "./CollabApi";
 import { CollabCheckpointStore } from "./CollabCheckpointStore";
+import { LocalSaveQueue } from "./CollabLocalWorkspace";
 import { chunkCollabObjectIds } from "./CollabLimits";
 import { resolveCollabHttpBase } from "./CollabTransport";
 import type {
@@ -193,6 +194,8 @@ export class CollaborationService implements Service {
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
   private checkpointDirty = false;
   private localSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferLocalSaveForAttachments = false;
+  private readonly localSaveQueue: LocalSaveQueue;
   private userId: string | null = null;
   private sessionId: string | null = null;
   private room: RoomSummary | null = null;
@@ -212,11 +215,22 @@ export class CollaborationService implements Service {
   private readonly syncedAttachments = new Map<string, Blob>();
 
   constructor(private readonly project: Project) {
+    this.localSaveQueue = new LocalSaveQueue({
+      isBusy: () => this.project.isSaving,
+      save: async () => {
+        if (this.project.uri.scheme !== "file") return;
+        await this.project.save({ includeThumbnail: false });
+      },
+      onError: (error) => {
+        toast.error(`保存本地协作画布失败：${error instanceof Error ? error.message : String(error)}`);
+      },
+    });
     this.project.on("stage-commit", () => {
       void this.onLocalCommit();
     });
     this.project.on("attachment-add", () => {
       if (!this.isActive) return;
+      this.scheduleLocalSave();
       void this.queueAttachmentSync().catch((error) => {
         toast.error(`上传附件失败：${error instanceof Error ? error.message : String(error)}`);
       });
@@ -446,7 +460,7 @@ export class CollaborationService implements Service {
   }
 
   private scheduleLocalSave() {
-    if (this.project.uri.scheme !== "file") return;
+    if (this.project.uri.scheme !== "file" || this.deferLocalSaveForAttachments) return;
     if (this.localSaveTimer) clearTimeout(this.localSaveTimer);
     this.localSaveTimer = setTimeout(() => {
       this.localSaveTimer = null;
@@ -455,14 +469,8 @@ export class CollaborationService implements Service {
   }
 
   async saveLocalProjectNow(): Promise<boolean> {
-    if (this.project.uri.scheme !== "file" || this.project.isSaving) return false;
-    try {
-      await this.project.save({ includeThumbnail: false });
-      return true;
-    } catch (error) {
-      toast.error(`保存本地协作画布失败：${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
+    if (this.project.uri.scheme !== "file") return false;
+    return this.localSaveQueue.request();
   }
 
   async flushLocalSave(): Promise<void> {
@@ -470,7 +478,8 @@ export class CollaborationService implements Service {
       clearTimeout(this.localSaveTimer);
       this.localSaveTimer = null;
     }
-    await this.saveLocalProjectNow();
+    if (this.project.uri.scheme !== "file") return;
+    await this.localSaveQueue.flush();
   }
 
   private async bindRoomMetadata(roomId: string, roomCode?: string) {
@@ -674,7 +683,7 @@ export class CollaborationService implements Service {
   private async downloadAttachments(attachmentIds: Iterable<string>) {
     if (!this.roomId || !this.sessionToken) return;
     await Promise.all(
-      [...attachmentIds]
+      [...new Set(attachmentIds)]
         .filter((attachmentId) => !this.project.attachments.has(attachmentId))
         .map(async (attachmentId) => {
           const blob = await downloadCollabAttachment(this.sessionToken!, this.roomId!, attachmentId);
@@ -1078,49 +1087,54 @@ export class CollaborationService implements Service {
     const session = await UserState.getSession();
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
     await prepareCollabServerBase();
-    this.applyStageMap(joined.stage, joined.tags, joined.references);
-    this.resetRoomRuntimeState();
-    this.roomId = joined.roomId;
-    this.inviteCode = joined.inviteCode;
-    this.version = joined.version;
-    this.members = joined.members;
-    this.role = joined.you.role;
-    this.userId = session.user.id;
-    this.sessionToken = session.token;
-    this.room = {
-      roomId: joined.roomId,
-      roomCode: joined.roomCode,
-      title: joined.title,
-      description: joined.description,
-      ownerId: joined.ownerId,
-      listed: joined.listed,
-      inviteRequired: joined.inviteRequired,
-      requiresPassword: joined.requiresPassword,
-      defaultRole: joined.defaultRole,
-      editPolicy: joined.editPolicy,
-      version: joined.version,
-      memberCount: joined.members.length,
-      createdAt: joined.createdAt,
-      updatedAt: joined.updatedAt,
-    };
-    this.editRequests = joined.editRequests ?? [];
-    this.chats = [];
-    this.baseTags = [...joined.tags];
-    this.baseReferences = structuredClone(joined.references);
-    await this.bindRoomMetadata(joined.roomId, joined.roomCode);
-    this.persistCheckpoint();
-    const attachments = await listCollabAttachments(session.token, joined.roomId);
-    await this.downloadAttachments([
-      ...this.attachmentIdsInStage(joined.stage),
-      ...attachments.map((attachment) => attachment.attachmentId),
-    ]);
-    await this.saveLocalProjectNow();
-    this.emitState();
-    this.emitChats();
+    this.deferLocalSaveForAttachments = true;
+    try {
+      this.applyStageMap(joined.stage, joined.tags, joined.references);
+      this.resetRoomRuntimeState();
+      this.roomId = joined.roomId;
+      this.inviteCode = joined.inviteCode;
+      this.version = joined.version;
+      this.members = joined.members;
+      this.role = joined.you.role;
+      this.userId = session.user.id;
+      this.sessionToken = session.token;
+      this.room = {
+        roomId: joined.roomId,
+        roomCode: joined.roomCode,
+        title: joined.title,
+        description: joined.description,
+        ownerId: joined.ownerId,
+        listed: joined.listed,
+        inviteRequired: joined.inviteRequired,
+        requiresPassword: joined.requiresPassword,
+        defaultRole: joined.defaultRole,
+        editPolicy: joined.editPolicy,
+        version: joined.version,
+        memberCount: joined.members.length,
+        createdAt: joined.createdAt,
+        updatedAt: joined.updatedAt,
+      };
+      this.editRequests = joined.editRequests ?? [];
+      this.chats = [];
+      this.baseTags = [...joined.tags];
+      this.baseReferences = structuredClone(joined.references);
+      await this.bindRoomMetadata(joined.roomId, joined.roomCode);
+      this.persistCheckpoint();
+      const attachments = await listCollabAttachments(session.token, joined.roomId);
+      await this.downloadAttachments([
+        ...this.attachmentIdsInStage(joined.stage),
+        ...attachments.map((attachment) => attachment.attachmentId),
+      ]);
+      await this.saveLocalProjectNow();
+      this.emitState();
+      this.emitChats();
 
-    await this.connectWs(session.token, joined.roomId);
-    await this.saveLocalProjectNow();
-    toast.success("已加入协作房间");
+      await this.connectWs(session.token, joined.roomId);
+      await this.saveLocalProjectNow();
+      toast.success("已加入协作房间");
+    } finally {
+      this.deferLocalSaveForAttachments = false;
+    }
   }
 
   private connectWs(token: string, roomId: string): Promise<void> {
@@ -2056,7 +2070,7 @@ export class CollaborationService implements Service {
     });
   }
 
-  leave() {
+  async leave(): Promise<void> {
     const pending =
       this.isActive &&
       (this.dirty ||
@@ -2068,7 +2082,11 @@ export class CollaborationService implements Service {
       clearTimeout(this.localSaveTimer);
       this.localSaveTimer = null;
     }
-    void this.saveLocalProjectNow();
+    if (this.project.uri.scheme === "file") {
+      this.deferLocalSaveForAttachments = false;
+      const saved = await this.saveLocalProjectNow();
+      if (!saved) this.scheduleLocalSave();
+    }
     if (pending) {
       toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
     }
@@ -2104,8 +2122,8 @@ export class CollaborationService implements Service {
     this.setStatus("idle");
   }
 
-  dispose() {
-    this.leave();
+  async dispose() {
+    await this.leave();
     this.project.canvas.element.removeEventListener("pointermove", this.handlePointerMove);
     this.project.canvas.element.removeEventListener("pointerleave", this.handlePointerLeave);
     this.project.canvas.element.removeEventListener("pointerdown", this.handlePointerDown, true);

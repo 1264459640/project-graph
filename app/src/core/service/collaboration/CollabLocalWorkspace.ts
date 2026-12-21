@@ -13,6 +13,64 @@ async function ensureWorkspaceStore(): Promise<Store> {
   return workspaceStore;
 }
 
+export type LocalSaveQueueOptions = {
+  save: () => Promise<void>;
+  isBusy?: () => boolean;
+  wait?: () => Promise<void>;
+  onError?: (error: unknown) => void;
+};
+
+export class LocalSaveQueue {
+  private active: Promise<boolean> | null = null;
+  private rerunRequested = false;
+
+  constructor(private readonly options: LocalSaveQueueOptions) {}
+
+  request(): Promise<boolean> {
+    if (this.active) {
+      this.rerunRequested = true;
+      return this.active;
+    }
+    const active = this.drain();
+    this.active = active;
+    return active;
+  }
+
+  flush(): Promise<boolean> {
+    return this.request();
+  }
+
+  private async drain(): Promise<boolean> {
+    let result: boolean;
+    try {
+      do {
+        this.rerunRequested = false;
+        result = await this.saveOnce();
+      } while (this.rerunRequested);
+      return result;
+    } finally {
+      this.active = null;
+    }
+  }
+
+  private async saveOnce(): Promise<boolean> {
+    try {
+      while (this.options.isBusy?.()) {
+        await (this.options.wait?.() ?? defaultWait());
+      }
+      await this.options.save();
+      return true;
+    } catch (error) {
+      this.options.onError?.(error);
+      return false;
+    }
+  }
+}
+
+function defaultWait(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 10));
+}
+
 function sanitizeFileName(input: string, fallback = "协作画布"): string {
   const cleaned = input
     .replace(/[\\/:*?"<>|]/g, "_")

@@ -293,8 +293,7 @@ export async function onLeaveCollaboration() {
     toast.message("当前不在协作会话中");
     return;
   }
-  await project.collaboration.flushLocalSave();
-  project.collaboration.leave();
+  await project.collaboration.leave();
   const { default: CollaborationWindow } = await import("@/sub/CollaborationWindow");
   CollaborationWindow.closeAll();
   toast.success("已离开协作房间");
