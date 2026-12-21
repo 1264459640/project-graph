@@ -520,6 +520,17 @@ export class StageManager {
     return null;
   }
 
+  findBackgroundImageByLocation(location: Vector): ImageNode | null {
+    const images = this.getImageNodes();
+    for (let i = images.length - 1; i >= 0; i--) {
+      const node = images[i];
+      if (node.isBackground && node.collisionBox.isContainsPoint(location)) {
+        return node;
+      }
+    }
+    return null;
+  }
+
   findConnectableEntityByLocation(location: Vector): ConnectableEntity | null {
     return this.findEntityInHierarchyByLocation(
       this.topLevelEntities,
@@ -645,6 +656,9 @@ export class StageManager {
       (so) => so.isSelected && so instanceof Entity && !(so instanceof ImageNode && (so as ImageNode).isBackground),
     ) as Entity[];
   }
+  getSelectedImageNodes(): ImageNode[] {
+    return this.getImageNodes().filter((node) => node.isSelected);
+  }
   getSelectedAssociations(): Association[] {
     return this.project.stage.filter((so) => so.isSelected && so instanceof Association) as Association[];
   }
@@ -653,6 +667,9 @@ export class StageManager {
     result.push(...this.getSelectedEntities());
     result.push(...this.getSelectedAssociations());
     return result;
+  }
+  getSelectedStageObjectsRaw(): StageObject[] {
+    return this.project.stage.filter((so) => so.isSelected);
   }
 
   /**
@@ -726,9 +743,17 @@ export class StageManager {
     const filteredEntities = selectedEntities.filter((entity) => {
       return (
         !this.project.sectionMethods.isObjectBeLockedBySection(entity) &&
-        !(entity instanceof ImageNode && entity.isBackground)
+        !(entity instanceof ImageNode && entity.isBackground) &&
+        this.project.collaboration.getLockForObject(String(entity.uuid)) === null
       );
     });
+    const lockedEntity = selectedEntities.find(
+      (entity) => this.project.collaboration.getLockForObject(String(entity.uuid)) !== null,
+    );
+    if (lockedEntity) {
+      const lock = this.project.collaboration.getLockForObject(String(lockedEntity.uuid))!;
+      toast.message(`${lock.name || lock.userId} 正在编辑所选元素，无法删除`);
+    }
 
     for (const entity of filteredEntities) {
       if (entity instanceof PenStroke) {
@@ -762,6 +787,9 @@ export class StageManager {
         // 检查连线是否连接了锁定的 section 内的物体
         if (this.project.sectionMethods.isObjectBeLockedBySection(association)) {
           continue; // 连接了锁定 section 内物体的连线不参与删除
+        }
+        if (this.project.collaboration.getLockForObject(String(association.uuid)) !== null) {
+          continue;
         }
 
         this.deleteAssociation(association);

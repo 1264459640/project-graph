@@ -14,6 +14,13 @@ export interface ExtensionMetadata {
  * 存储在 .prg 文件的 metadata.msgpack 中
  * 用于版本管理、数据升级、文件信息记录等
  */
+export interface CollabBinding {
+  roomId: string;
+  roomCode?: string;
+  serverBase?: string;
+  boundAt: number;
+}
+
 export interface PrgMetadata {
   /**
    * 数据文件版本号（语义化版本格式，如 "2.0.0", "2.1.0"）
@@ -26,6 +33,9 @@ export interface PrgMetadata {
    * 扩展（插件）元数据，如果是插件类型的prg则包含此字段
    */
   extension?: ExtensionMetadata;
+
+  /** 本地工程绑定的协作房间 */
+  collab?: CollabBinding;
 }
 
 /**

@@ -7,32 +7,51 @@ export type CollabTransportHandlers = {
   onError?: (error: Event) => void;
 };
 
-/**
- * 将 LR_API_BASE_URL 转为协作服务地址。
- * 开发默认：API http://localhost:3000 → collab http://localhost:3100
- * 可通过 LR_COLLAB_BASE_URL 覆盖。
- */
-export function resolveCollabHttpBase(): string {
-  if (import.meta.env.LR_COLLAB_BASE_URL) {
-    return String(import.meta.env.LR_COLLAB_BASE_URL).replace(/\/+$/, "");
-  }
-  const api = import.meta.env.LR_API_BASE_URL;
+let activeCollabHttpBase = "";
+
+/** 由 CollaborationService 在连接前根据账户服务器配置设置协作服务地址 */
+export function setActiveCollabHttpBase(base: string) {
+  activeCollabHttpBase = base.trim().replace(/\/+$/, "");
+}
+
+export function deriveCollabHttpBase(apiBaseUrl: string, collabBaseUrl = ""): string {
+  const explicitCollab = collabBaseUrl.trim().replace(/\/+$/, "");
+  if (explicitCollab) return explicitCollab;
+  const envCollab = (import.meta.env.LR_COLLAB_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (envCollab) return envCollab;
+  const api = apiBaseUrl.trim().replace(/\/+$/, "");
   if (!api) return "";
   try {
-    const url = new URL(String(api));
-    if (url.port === "3000" || url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+    const url = new URL(api);
+    if (url.port === "3000" || url.port === "3010") {
       url.port = "3100";
       return url.origin;
     }
-    // 生产：默认同 host 的 collab 子域
+    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+      url.port = "3100";
+      return url.origin;
+    }
     if (url.hostname.startsWith("hub.") || url.hostname.startsWith("api.")) {
       url.hostname = url.hostname.replace(/^(hub|api)\./, "collab.");
       return url.origin;
     }
     return url.origin;
   } catch {
-    return String(api).replace(/\/+$/, "");
+    return api;
   }
+}
+
+/**
+ * 将账户服务地址转为协作服务地址。
+ * 优先使用账户设置中的协作地址，其次 LR_COLLAB_BASE_URL，最后按 LR_API_BASE_URL 推导。
+ */
+export function resolveCollabHttpBase(): string {
+  if (activeCollabHttpBase) return activeCollabHttpBase;
+  const envCollab = (import.meta.env.LR_COLLAB_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (envCollab) return envCollab;
+  const api = import.meta.env.LR_API_BASE_URL;
+  if (!api) return "";
+  return deriveCollabHttpBase(String(api));
 }
 
 export function resolveCollabWsUrl(token: string): string {

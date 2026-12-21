@@ -19,7 +19,14 @@ import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
 import { UrlNode } from "@/core/stage/stageObject/entity/UrlNode";
 import { TabWorkspace } from "@/core/TabWorkspace";
 import { TestTab } from "@/core/TestTab";
-import { activeTabAtom, commandPaletteVisibleAtom, isWindowMaxsizedAtom, store, tabsAtom } from "@/state";
+import {
+  activeResourceTabAtom,
+  activeTabAtom,
+  commandPaletteVisibleAtom,
+  isWindowMaxsizedAtom,
+  store,
+  tabsAtom,
+} from "@/state";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { Image as TauriImage } from "@tauri-apps/api/image";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -317,6 +324,8 @@ const whenHasSelectedSections: KeyBindWhen = (project) =>
   !!project && project.stageManager.getSelectedEntities().some((entity) => entity instanceof Section);
 const whenHasSelectedImageNodes: KeyBindWhen = (project) =>
   !!project && project.stageManager.getSelectedEntities().some((entity) => entity instanceof ImageNode);
+const whenHasSelectedBackgroundImageNodes: KeyBindWhen = (project) =>
+  !!project && project.stageManager.getSelectedImageNodes().some((node) => node.isBackground);
 const whenHasSelectedUrlNodes: KeyBindWhen = (project) =>
   !!project && project.stageManager.getSelectedEntities().some((entity) => entity instanceof UrlNode);
 const whenHasSelectedLineEdges: KeyBindWhen = (project) =>
@@ -459,6 +468,10 @@ export const allKeyBinds: KeyBindItem[] = [
     when: whenKeyboardOnlyOpen,
     onPress: (project) => {
       if (!project!.keyboardOnlyEngine.isOpenning()) return;
+      if (project!.collaboration.isActive) {
+        project!.collaboration.requestUndo();
+        return;
+      }
       project!.historyManager.undo();
     },
   },
@@ -469,6 +482,10 @@ export const allKeyBinds: KeyBindItem[] = [
     when: whenKeyboardOnlyOpen,
     onPress: (project) => {
       if (!project!.keyboardOnlyEngine.isOpenning()) return;
+      if (project!.collaboration.isActive) {
+        project!.collaboration.requestRedo();
+        return;
+      }
       project!.historyManager.redo();
     },
   },
@@ -1383,11 +1400,9 @@ export const allKeyBinds: KeyBindItem[] = [
       const result = tabs.filter((t) => t !== tab);
       const activeTabIndex = tabs.indexOf(tab);
       if (result.length > 0) {
-        if (activeTabIndex === tabs.length - 1) {
-          store.set(activeTabAtom, result[activeTabIndex - 1]);
-        } else {
-          store.set(activeTabAtom, result[activeTabIndex]);
-        }
+        const nextTab = activeTabIndex === tabs.length - 1 ? result[activeTabIndex - 1] : result[activeTabIndex];
+        store.set(activeTabAtom, nextTab);
+        if (nextTab instanceof Project) store.set(activeResourceTabAtom, nextTab);
       } else {
         store.set(activeTabAtom, undefined);
       }
@@ -2278,13 +2293,11 @@ export const allKeyBinds: KeyBindItem[] = [
     id: "unsetSelectedImageAsBackground",
     defaultKey: "i S-b",
     icon: SquareSquare,
-    when: whenHasSelectedImageNodes,
+    when: whenHasSelectedBackgroundImageNodes,
     onPress: (project) => {
-      const selectedImageNodes = project!.stageManager
-        .getSelectedEntities()
-        .filter((entity) => entity instanceof ImageNode) as ImageNode[];
+      const selectedImageNodes = project!.stageManager.getSelectedImageNodes().filter((node) => node.isBackground);
       if (selectedImageNodes.length === 0) {
-        toast.error("请选中图片节点");
+        toast.error("请选中背景图片");
         return;
       }
       for (const imageNode of selectedImageNodes) {

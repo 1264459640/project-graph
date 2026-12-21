@@ -1,6 +1,6 @@
 import { runCli } from "@/cli";
 import { Toaster } from "@/components/ui/sonner";
-import { authClient } from "@/core/service/AuthClient";
+import { createAuthClientFor } from "@/core/service/AuthClient";
 import { MouseLocation } from "@/core/service/controlService/MouseLocation";
 import { RecentFileManager } from "@/core/service/dataFileService/RecentFileManager";
 import { StartFilesManager } from "@/core/service/dataFileService/StartFilesManager";
@@ -126,25 +126,31 @@ async function loadSyncModules() {
 
 /** 初始化认证状态：从持久化存储中恢复 session */
 async function initAuth() {
-  if (!authClient) {
-    store.set(isAuthLoadingAtom, false);
-    return;
-  }
   try {
     const session = await UserState.getSession();
-    if (session?.token) {
-      // 验证 session 是否仍然有效
-      const { data } = await authClient.getSession();
-      if (data?.user) {
-        store.set(currentUserAtom, data.user as AuthUser);
-      } else {
-        // token 失效，清理本地存储
-        await UserState.clearSession();
-      }
+    if (!session?.token) return;
+    if (session.user) store.set(currentUserAtom, session.user as AuthUser);
+    const serverConfig = await UserState.getServerConfig();
+    const client = createAuthClientFor(session.serverApiBaseUrl || serverConfig.apiBaseUrl);
+    if (!client) {
+      await UserState.clearSession();
+      store.set(currentUserAtom, null);
+      return;
     }
-  } catch {
-    // 网络错误等不影响启动，清理本地 session 即可
-    await UserState.clearSession();
+    const { data, error } = await client.getSession({
+      fetchOptions: { headers: { Authorization: `Bearer ${session.token}` } },
+    });
+    if (data?.user) {
+      store.set(currentUserAtom, data.user as AuthUser);
+      return;
+    }
+    if (!error || error.status === 401 || error.status === 403) {
+      await UserState.clearSession();
+      store.set(currentUserAtom, null);
+    }
+  } catch (error) {
+    // 网络不可达或服务器未启动时保留已保存的登录信息，避免误退出
+    console.warn("[auth] 恢复登录状态失败，保留本地会话", error);
   } finally {
     store.set(isAuthLoadingAtom, false);
   }
