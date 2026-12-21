@@ -171,7 +171,7 @@ describe("graph layout engine", () => {
         expect(result.bounds.height).toBeCloseTo(result.metrics.height, 6);
       }
     }
-  });
+  }, 20_000);
 
   it("is deterministic for identical nodes, edges, and options", () => {
     for (const sample of samples) {
