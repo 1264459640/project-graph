@@ -255,6 +255,7 @@ export class Section extends ConnectableEntity {
   }
 
   move(delta: Vector): void {
+    const beforeRectangle = this.collisionBox.getRectangle().clone();
     const outermostMove = this.project.sectionMoveDepth === 0;
     this.project.sectionMoveDepth++;
     try {
@@ -286,10 +287,10 @@ export class Section extends ConnectableEntity {
     if (outermostMove) {
       this.updateFatherSectionByMove();
       // 移动其他实体，递归碰撞
-      this.updateOtherEntityLocationByMove();
+      this.updateOtherEntityLocationByMove(beforeRectangle, delta);
     }
   }
-  protected override collideWithOtherEntity(other: Entity): void {
+  protected override collideWithOtherEntity(other: Entity, beforeRectangle?: Rectangle, delta?: Vector): void {
     if (!Settings.isEnableEntityCollision) {
       return;
     }
@@ -301,7 +302,7 @@ export class Section extends ConnectableEntity {
     if (this.project.sectionMethods.isEntityInSection(other, this)) {
       return;
     }
-    super.collideWithOtherEntity(other);
+    super.collideWithOtherEntity(other, beforeRectangle, delta);
   }
 
   /**

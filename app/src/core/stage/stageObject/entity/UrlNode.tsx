@@ -72,6 +72,7 @@ export class UrlNode extends ConnectableEntity {
     return this.collisionBox.shapes[0] as Rectangle;
   }
   move(delta: Vector): void {
+    const beforeRectangle = this.rectangle.clone();
     const newRectangle = this.rectangle.clone();
     newRectangle.location = newRectangle.location.add(delta);
     this.collisionBox.shapes[0] = newRectangle;
@@ -82,7 +83,7 @@ export class UrlNode extends ConnectableEntity {
     }
     this.updateFatherSectionByMove();
     // 移动其他实体，递归碰撞
-    this.updateOtherEntityLocationByMove();
+    this.updateOtherEntityLocationByMove(beforeRectangle, delta);
   }
   /**
    * 将某个物体 的最小外接矩形的左上角位置 移动到某个位置

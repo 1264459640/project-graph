@@ -35,6 +35,8 @@ export class SectionCollisionSolver {
     for (const sibling of siblings) {
       // 跳过被锁定的同级 Section（无法安全地原地修改其位置数据）
       if (sibling.locked) continue;
+      // 同一移动批次内的同级 Section 必须保持刚性相对位置，不能互相推挤
+      if (this.project.entityMoveManager.isEntityInActiveMoveBatch(sibling.uuid)) continue;
       if (visited.has(sibling.uuid)) continue;
 
       const siblingRect = sibling.collisionBox.getRectangle();
