@@ -1,5 +1,3 @@
-/* eslint-disable */
-
 import { readFileSync, writeFileSync } from "fs";
 
 const version = process.argv[2];

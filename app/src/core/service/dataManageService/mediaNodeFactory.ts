@@ -35,9 +35,7 @@ export function createMediaNodeFromBlob(
       attachmentId,
       mediaKind,
       title: options.title ?? "",
-      collisionBox: new CollisionBox([
-        new Rectangle(location, defaultSize),
-      ]),
+      collisionBox: new CollisionBox([new Rectangle(location, defaultSize)]),
       details: options.details ?? [],
     },
     false,
@@ -45,13 +43,9 @@ export function createMediaNodeFromBlob(
 
   project.stageManager.add(mediaNode);
 
-  const containingSections =
-    project.sectionMethods.getSectionsByInnerLocation(location);
+  const containingSections = project.sectionMethods.getSectionsByInnerLocation(location);
   if (containingSections.length > 0) {
-    project.stageManager.goInSection(
-      [mediaNode],
-      containingSections[0],
-    );
+    project.stageManager.goInSection([mediaNode], containingSections[0]);
     project.effects.addEffect(
       RectanglePushInEffect.sectionGoInGoOut(
         mediaNode.collisionBox.getRectangle(),

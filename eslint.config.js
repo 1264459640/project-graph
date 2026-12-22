@@ -11,6 +11,10 @@ export default [
     settings: { react: { version: "19" } },
     languageOptions: { globals: globals.browser },
   },
+  {
+    files: [".github/**/*.{js,mjs,cjs}"],
+    languageOptions: { globals: globals.node },
+  },
   // https://github.com/eslint/eslint/discussions/18304
   {
     ignores: ["app/dist/**/*", "app/src-tauri/**/*", "app/src/components/ui/**/*", "!.storybook"],
