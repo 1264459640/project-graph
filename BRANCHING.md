@@ -108,7 +108,8 @@ pnpm --filter @graphif/project-graph type-check
 ```
 
 - 按改动范围运行相关测试与 lint。
-- 禁止运行 `build`、`build:ci`、`build:no-tauri`、`tauri build` 等构建命令。
+- 功能/修复等非主线分支禁止运行 `build`、`build:ci`、`build:no-tauri`、`tauri build` 等构建命令，避免把无关构建产物或发布内容带入功能分支。
+- 回到 `lrss3-dev` 主线进行版本发布时，允许并需要执行构建命令生成安装包；构建前确认当前分支为 `lrss3-dev`。
 
 ### 4. 合入客户端发布分支
 
@@ -127,7 +128,7 @@ git merge --no-ff feat/<topic>
 
 1. 更新 `app/src-tauri/tauri.conf.json` 中的 `version`，遵循版本号递增约定，并单独提交版本更新。
 2. 将包含版本更新的 `lrss3-dev` 推送到 `github` 与 `gitea`。
-3. 构建与 `version` 一致的安装包。
+3. 确认当前分支为 `lrss3-dev` 后，构建与 `version` 一致的安装包。
 4. 将安装包上传到自建服务器下载列表（管理员后台「客户端下载」或 `PUT /api/admin/releases/<filename>?notes=<更新说明>`），并填写面向用户的更新说明。
 5. 通过 `/api/public/info` 或客户端下载页确认新版本已出现在下载列表中。
 
