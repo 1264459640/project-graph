@@ -5,6 +5,7 @@ import { RectanglePushInEffect } from "@/core/service/feedbackService/effectEngi
 import { SoundService } from "@/core/service/feedbackService/SoundService";
 import { ConnectableEntity } from "@/core/stage/stageObject/abstract/ConnectableEntity";
 import { Entity } from "@/core/stage/stageObject/abstract/StageEntity";
+import { Section } from "@/core/stage/stageObject/entity/Section";
 import { Vector } from "@graphif/data-structures";
 
 /**
@@ -16,6 +17,16 @@ import { Vector } from "@graphif/data-structures";
 @service("entityMoveManager")
 export class EntityMoveManager {
   constructor(private readonly project: Project) {}
+
+  /**
+   * 当前正在进行的刚性移动批次。
+   * 批次内所有实体共享同一位移，彼此之间不参与碰撞；被推移的批次外实体也不能反向推动批次内实体。
+   */
+  private activeMoveBatchUuids: Set<string> | null = null;
+
+  public isEntityInActiveMoveBatch(uuid: string): boolean {
+    return this.activeMoveBatchUuids?.has(uuid) ?? false;
+  }
 
   // ─────── 持续移动物理引擎（复用 Camera 同款物理模型）───────
   /** 方向命令向量，由快捷键 press/release 写入，值域 [-1,1]×[-1,1] */
@@ -135,10 +146,20 @@ export class EntityMoveManager {
     if (!this.canMoveEntity(entity)) {
       return;
     }
-    // 让自己移动
+    if (delta.isZero()) {
+      return;
+    }
+    if (this.activeMoveBatchUuids) {
+      // 已在批次中（例如批次循环内的单实体移动），保持当前批次不变
+      this.moveEntityInBatch(entity, delta, isAutoAdjustSection);
+      return;
+    }
+    this.moveEntities([entity], delta, isAutoAdjustSection);
+  }
+
+  private moveEntityInBatch(entity: Entity, delta: Vector, isAutoAdjustSection: boolean) {
     entity.move(delta);
     this.markMovePreview(entity);
-
     if (isAutoAdjustSection) {
       let current = entity.parentSection;
       while (current) {
@@ -147,6 +168,92 @@ export class EntityMoveManager {
         current = current.parentSection;
       }
     }
+  }
+
+  /**
+   * 计算一批实体刚性移动时的显式移动目标和完整批次集合。
+   * Section 会自身递归移动未被选中的子元素，因此这些后代只加入批次集合，不再作为显式目标重复移动。
+   */
+  private collectMovePlan(roots: Entity[]): { targets: Entity[]; batch: Entity[] } {
+    const rootSet = new Set<Entity>();
+    const orderedRoots: Entity[] = [];
+    for (const root of roots) {
+      if (rootSet.has(root)) continue;
+      rootSet.add(root);
+      orderedRoots.push(root);
+    }
+
+    const batchSet = new Set<Entity>(orderedRoots);
+    const implicitlyMoved = new Set<Entity>();
+    const traversedSections = new Set<Section>();
+
+    const traverseSection = (section: Section) => {
+      if (traversedSections.has(section)) return;
+      traversedSections.add(section);
+      for (const child of section.children) {
+        batchSet.add(child);
+        if (child.isSelected) {
+          // 选中的子节点会作为移动目标单独移动，Section.move 会跳过它
+          continue;
+        }
+        if (implicitlyMoved.has(child)) continue;
+        implicitlyMoved.add(child);
+        if (child instanceof Section) {
+          traverseSection(child);
+        }
+      }
+    };
+
+    for (const root of orderedRoots) {
+      if (root instanceof Section) {
+        traverseSection(root);
+      }
+    }
+
+    const targets = orderedRoots.filter((root) => !implicitlyMoved.has(root));
+    return { targets, batch: Array.from(batchSet) };
+  }
+
+  /**
+   * 批次内实体按运动方向从前往后排序，保证推挤顺序稳定。
+   */
+  private sortByMoveDirection(entities: Entity[], delta: Vector): Entity[] {
+    const scores = new Map<Entity, number>();
+    for (const entity of entities) {
+      const center = entity.collisionBox.getRectangle().center;
+      scores.set(entity, center.x * delta.x + center.y * delta.y);
+    }
+    return [...entities].sort((a, b) => (scores.get(b) ?? 0) - (scores.get(a) ?? 0));
+  }
+
+  private executeMoveTargets(targets: Entity[], batch: Entity[], delta: Vector, isAutoAdjustSection: boolean) {
+    if (delta.isZero()) return;
+    const movableTargets = targets.filter((entity) => this.canMoveEntity(entity));
+    if (movableTargets.length === 0) return;
+
+    const sortedTargets = this.sortByMoveDirection(movableTargets, delta);
+    const previousBatchUuids = this.activeMoveBatchUuids;
+    const combinedBatchUuids = new Set(previousBatchUuids ?? []);
+    for (const entity of batch) {
+      combinedBatchUuids.add(entity.uuid);
+    }
+    this.activeMoveBatchUuids = combinedBatchUuids;
+    try {
+      for (const entity of sortedTargets) {
+        this.moveEntityInBatch(entity, delta, isAutoAdjustSection);
+      }
+    } finally {
+      this.activeMoveBatchUuids = previousBatchUuids;
+    }
+  }
+
+  /**
+   * 将给定实体作为一个刚性整体移动
+   */
+  moveEntities(entities: Entity[], delta: Vector, isAutoAdjustSection: boolean = true) {
+    if (delta.isZero()) return;
+    const { targets, batch } = this.collectMovePlan(entities);
+    this.executeMoveTargets(targets, batch, delta, isAutoAdjustSection);
   }
 
   /**
@@ -219,12 +326,10 @@ export class EntityMoveManager {
    * @param isAutoAdjustSection
    */
   moveSelectedEntities(delta: Vector, isAutoAdjustSection: boolean = true) {
+    if (delta.isZero()) return;
+    const selectedEntities = this.project.stageManager.getEntities().filter((node) => node.isSelected);
     this.withMovePreviewBatch(() => {
-      for (const node of this.project.stageManager.getEntities()) {
-        if (node.isSelected) {
-          this.moveEntityUtils(node, delta, isAutoAdjustSection);
-        }
-      }
+      this.moveEntities(selectedEntities, delta, isAutoAdjustSection);
     });
   }
 
@@ -249,16 +354,19 @@ export class EntityMoveManager {
    * @param skipDashed 是否跳过虚线边（树形格式化时传 true，避免带动虚线连接的节点）
    */
   moveEntitiesWithChildren(delta: Vector, skipDashed = true) {
-    this.withMovePreviewBatch(() => {
-      for (const node of this.project.stageManager.getEntities()) {
-        if (node.isSelected) {
-          if (node instanceof ConnectableEntity) {
-            this.moveWithChildren(node, delta, skipDashed);
-          } else {
-            this.moveEntityUtils(node, delta);
-          }
+    if (delta.isZero()) return;
+    const roots: Entity[] = [];
+    for (const node of this.project.stageManager.getEntities()) {
+      if (!node.isSelected) continue;
+      roots.push(node);
+      if (node instanceof ConnectableEntity) {
+        for (const successor of this.project.graphMethods.getSuccessorSet(node, true, skipDashed)) {
+          roots.push(successor);
         }
       }
+    }
+    this.withMovePreviewBatch(() => {
+      this.moveEntities(roots, delta);
     });
   }
   /**
@@ -268,10 +376,9 @@ export class EntityMoveManager {
    * @param skipDashed 是否跳过虚线边（树形格式化时传 true，避免带动虚线连接的节点）
    */
   moveWithChildren(node: ConnectableEntity, delta: Vector, skipDashed = false) {
+    if (delta.isZero()) return;
     const successorSet = this.project.graphMethods.getSuccessorSet(node, true, skipDashed);
-    for (const successor of successorSet) {
-      this.moveEntityUtils(successor, delta);
-    }
+    this.moveEntities([...successorSet], delta);
   }
 
   // 按住shift键移动

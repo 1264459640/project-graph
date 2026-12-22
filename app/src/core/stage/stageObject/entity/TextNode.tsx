@@ -374,6 +374,7 @@ export class TextNode extends ConnectableEntity implements ResizeAble {
    * @param delta
    */
   move(delta: Vector) {
+    const beforeRectangle = this.rectangle.clone();
     const newRectangle = this.rectangle.clone();
     newRectangle.location = newRectangle.location.add(delta);
     this.collisionBox.shapes[0] = newRectangle;
@@ -384,10 +385,10 @@ export class TextNode extends ConnectableEntity implements ResizeAble {
     }
     this.updateFatherSectionByMove();
     // 移动其他实体，递归碰撞
-    this.updateOtherEntityLocationByMove();
+    this.updateOtherEntityLocationByMove(beforeRectangle, delta);
   }
 
-  protected override collideWithOtherEntity(other: Entity): void {
+  protected override collideWithOtherEntity(other: Entity, beforeRectangle?: Rectangle, delta?: Vector): void {
     if (!Settings.isEnableEntityCollision) {
       return;
     }
@@ -398,7 +399,7 @@ export class TextNode extends ConnectableEntity implements ResizeAble {
         return;
       }
     }
-    super.collideWithOtherEntity(other);
+    super.collideWithOtherEntity(other, beforeRectangle, delta);
   }
 
   /**

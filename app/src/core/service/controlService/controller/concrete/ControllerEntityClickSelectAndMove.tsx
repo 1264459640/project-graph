@@ -21,10 +21,11 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
 
   private isMovingEntity = false;
   private mouseDownViewLocation = Vector.getZero();
+  private lastMouseViewLocation = Vector.getZero();
   private shakeDetector = new ShakeDetector();
   /** 按住 Shift 拖拽时锁定的移动轴，null 表示尚未确定 */
   private shiftAxisLock: "x" | "y" | null = null;
-  /** 按住 Shift 拖拽时，相对于按下时世界坐标的累计位移，用于确定锁定轴 */
+  /** 按住 Shift 拖拽时，相对于按下时屏幕坐标的累计位移，用于确定锁定轴 */
   private shiftAccumulatedDelta = Vector.getZero();
 
   public mousedown: (event: MouseEvent) => void = (event: MouseEvent) => {
@@ -41,6 +42,7 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
       return;
     }
     this.mouseDownViewLocation = new Vector(event.clientX, event.clientY);
+    this.lastMouseViewLocation = this.mouseDownViewLocation.clone();
 
     const pressWorldLocation = this.project.renderer.transformView2World(this.mouseDownViewLocation);
     this.lastMoveLocation = pressWorldLocation.clone();
@@ -168,15 +170,25 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
     if (!this.isMovingEntity) {
       return;
     }
-    const worldLocation = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));
-    let diffLocation = worldLocation.subtract(this.lastMoveLocation);
+    const viewLocation = new Vector(event.clientX, event.clientY);
+    const lastViewLocation = this.lastMouseViewLocation;
+    // 屏幕空间没有发生变化（例如滚轮缩放触发的 mousemove）时不产生任何位移
+    if (viewLocation.equals(lastViewLocation)) {
+      return;
+    }
+    const viewDiff = viewLocation.subtract(lastViewLocation);
+    const worldLocation = this.project.renderer.transformView2World(viewLocation);
+    const lastWorldLocation = this.project.renderer.transformView2World(lastViewLocation);
+    let diffLocation = worldLocation.subtract(lastWorldLocation);
+    this.lastMouseViewLocation = viewLocation.clone();
+    this.lastMoveLocation = worldLocation.clone();
 
     {
       // 按住 Shift 键：锁定水平或垂直方向移动
       const isShiftPressed = this.project.controller.pressingKeySet.has("shift");
       if (isShiftPressed) {
-        // 累计位移用于确定锁定轴（避免刚按下时微小抖动误判方向）
-        this.shiftAccumulatedDelta = this.shiftAccumulatedDelta.add(diffLocation);
+        // 累计位移（屏幕像素）用于确定锁定轴，不受视图缩放影响
+        this.shiftAccumulatedDelta = this.shiftAccumulatedDelta.add(viewDiff);
         if (this.shiftAxisLock === null) {
           const absX = Math.abs(this.shiftAccumulatedDelta.x);
           const absY = Math.abs(this.shiftAccumulatedDelta.y);
@@ -241,14 +253,13 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
           }
         }
       }
-
-      this.lastMoveLocation = worldLocation.clone();
     }
   };
 
   public mouseup: (event: MouseEvent) => void = (event: MouseEvent) => {
     if (Settings.viewerMode || this.project.collaboration?.isReadOnlyCollaborator) {
       this.isMovingEntity = false;
+      this.lastMouseViewLocation = Vector.getZero();
       this.shakeDetector.reset();
       this.shiftAxisLock = null;
       this.shiftAccumulatedDelta = Vector.getZero();
@@ -279,6 +290,7 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
     }
 
     this.isMovingEntity = false;
+    this.lastMouseViewLocation = Vector.getZero();
     this.shakeDetector.reset();
     this.shiftAxisLock = null;
     this.shiftAccumulatedDelta = Vector.getZero();
@@ -287,5 +299,6 @@ export class ControllerEntityClickSelectAndMoveClass extends ControllerClass {
   public mouseMoveOutWindowForcedShutdown(_outsideLocation: Vector): void {
     super.mouseMoveOutWindowForcedShutdown(_outsideLocation);
     this.isMovingEntity = false;
+    this.lastMouseViewLocation = Vector.getZero();
   }
 }

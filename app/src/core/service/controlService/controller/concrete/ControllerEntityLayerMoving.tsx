@@ -75,11 +75,9 @@ export class ControllerLayerMovingClass extends ControllerClass {
         const centerLocation = Rectangle.getBoundingRectangle(
           selectedEntities.map((entity) => entity.collisionBox.getRectangle()),
         ).center;
-        // 最后让所有选中的实体移动
-        for (const selectedEntity of selectedEntities) {
-          const delta = mouseLocation.subtract(centerLocation);
-          selectedEntity.move(delta);
-        }
+        // 最后让所有选中的实体作为刚性整体移动
+        const delta = mouseLocation.subtract(centerLocation);
+        this.project.entityMoveManager.moveEntities(selectedEntities, delta, false);
         this.project.sectionInOutManager.goInSections(this.project.stageManager.getSelectedEntities(), [newSection]);
       }
 
