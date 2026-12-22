@@ -203,6 +203,7 @@ import {
   PictureInPicture2,
   Play,
   Plus,
+  Plug,
   Rabbit,
   Radiation,
   Radius,
@@ -4496,6 +4497,22 @@ export const allKeyBinds: KeyBindItem[] = [
     },
   },
 ];
+
+const menuOnlyActions = {
+  openMCPSettings: {
+    id: "openMCPSettings",
+    icon: Plug,
+    when: whenAlways,
+    onPress: async () => {
+      const { default: MCPSettingsWindow } = await import("@/sub/MCPSettingsWindow");
+      MCPSettingsWindow.open();
+    },
+  },
+} satisfies Record<string, Pick<KeyBindItem, "id" | "onPress" | "when" | "icon">>;
+
+export function getGlobalMenuAction(id: string) {
+  return allKeyBinds.find((item) => item.id === id) ?? menuOnlyActions[id as keyof typeof menuOnlyActions];
+}
 
 export function getKeyBindTypeById(id: string): "global" | "software" {
   for (const keyBind of allKeyBinds) {

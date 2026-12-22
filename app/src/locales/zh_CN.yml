@@ -2589,6 +2589,9 @@ keyBinds:
   openAITools:
     title: 打开AI工具
     description: 打开AI工具窗口
+  openMCPSettings:
+    title: MCP 设置
+    description: 配置和管理桌面 MCP 服务
   openAboutWindow:
     title: 关于窗口
     description: 打开关于Project Graph的窗口
@@ -2756,3 +2759,54 @@ projectOwnership:
   releaseFailedMessage: "项目已关闭，但无法释放它的所有权锁。请选择“重试”再次尝试。\n\n错误信息：{{error}}"
   retry: 重试
   ok: 确定
+
+mcpSettings:
+  windowTitle: MCP 设置
+  startupError: "桌面端 MCP 服务不可用：{{error}}"
+  statusError: "读取桌面 MCP 状态失败：{{error}}"
+  actionError: "更新桌面 MCP 服务失败：{{error}}"
+  status:
+    disabled: 已停用
+    checking: 检查中
+    running: 运行中
+    unavailable: 不可用
+  title: Project Graph MCP
+  description: 让外部 AI 客户端直接读取和操作当前打开的工程，无需传入工程路径。
+  refreshStatus: 刷新状态
+  retryHint: 桌面 MCP 服务未运行。请检查端口是否被占用，处理后重试启动。
+  retryStart: 重试启动
+  errors:
+    portConflict: 端口 47615 已被占用。请关闭占用该端口的程序，然后重试启动。
+    serverStopped: 桌面 MCP 服务已意外停止，可以重试启动。
+    statusUnavailable: 无法读取桌面 MCP 状态，请重试。
+    unknown: 未提供错误详情，请重试。
+  toggle:
+    title: 启用桌面 MCP
+    description: 关闭后不再响应外部 MCP 请求；重新启用后立即生效，无需重启应用。
+    ariaLabel: 启用桌面 MCP
+  info:
+    currentProject: 当前工程
+    noProject: 未打开工程
+    draft: 临时草稿
+    focusedProject: 当前聚焦工程
+    openProjectHint: 打开工程后即可操作画布
+    tools: 可用工具
+    toolCount: "{{count}} 个"
+    toolBreakdown: "{{builtIn}} 个内置 + {{custom}} 个专用"
+    transport: 传输方式
+    transportValue: Streamable HTTP
+    protocol: MCP 协议 2025-03-26
+    scope: 访问范围
+    scopeValue: 仅本机回环
+    scopeDetail: 不监听局域网或公网地址
+  connection:
+    title: 连接地址
+    description: 在 MCP 客户端中填写该 Streamable HTTP 地址。
+    addressCopied: MCP 地址已复制
+    copyAddress: 复制地址
+  clientConfig:
+    title: MCP 客户端配置
+    description: 复制后粘贴到支持 Streamable HTTP 的 MCP 客户端配置中。
+    copied: MCP 客户端配置已复制
+    copyJson: 复制 JSON
+  footer: "桌面 MCP 服务随 Project Graph 退出，仅接受本机回环连接；切换工程后，外部客户端始终操作当前聚焦的工程。端口被占用时，处理后点击“重试启动”即可，无需重启应用。"

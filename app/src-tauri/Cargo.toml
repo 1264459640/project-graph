@@ -70,16 +70,27 @@ tauri-plugin-window-state = "2.5.0"
 tauri-plugin-system-info = "2.0.9"
 rmcp = { version = "2.2.0", default-features = false, features = [
   "client",
+  "server",
   "transport-child-process",
+  "transport-streamable-http-server",
   "which-command",
 ] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio-util = "0.7"
 tokio = { version = "1", features = [
   "rt",
   "rt-multi-thread",
   "macros",
+  "net",
   "process",
   "sync",
+  "time",
 ] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 
 [profile.release]
 codegen-units = 1 # Allows LLVM to perform better optimization.
