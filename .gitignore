@@ -37,3 +37,6 @@ backup_*
 graphify-out
 test.prg
 
+# AI 本地问题记录与计划
+.local-plans/
+
