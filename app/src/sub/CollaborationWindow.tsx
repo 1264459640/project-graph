@@ -19,7 +19,7 @@ import type {
   JoinRole,
   RoomSummary,
 } from "@/core/service/collaboration/CollabProtocol";
-import { onLeaveCollaboration } from "@/core/service/GlobalMenu";
+import { joinCollaborationWithLocalWorkspace, onLeaveCollaboration } from "@/core/service/GlobalMenu";
 import { UserState } from "@/core/service/UserState";
 import { CollabConflictPanel } from "@/sub/CollabConflictPanel";
 import { createSubWindow } from "@/core/subWindowOpen";
@@ -312,11 +312,14 @@ function JoinPanel({ project }: { project: Project }) {
     setBusy(true);
     try {
       const looksLikeInvite = /^[A-Za-z0-9]{8}$/.test(code) && !/[-_]/.test(code);
-      await project.collaboration.joinRoom({
-        roomCode: looksLikeInvite ? undefined : code,
-        inviteCode: looksLikeInvite ? code.toUpperCase() : undefined,
-        password: password || undefined,
-      });
+      await joinCollaborationWithLocalWorkspace(
+        {
+          roomCode: looksLikeInvite ? undefined : code,
+          inviteCode: looksLikeInvite ? code.toUpperCase() : undefined,
+          password: password || undefined,
+        },
+        project,
+      );
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
@@ -333,10 +336,13 @@ function JoinPanel({ project }: { project: Project }) {
         if (input === null) return;
         pwd = input;
       }
-      await project.collaboration.joinRoom({
-        roomId: room.roomId,
-        password: pwd,
-      });
+      await joinCollaborationWithLocalWorkspace(
+        {
+          roomId: room.roomId,
+          password: pwd,
+        },
+        project,
+      );
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
