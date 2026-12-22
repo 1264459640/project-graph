@@ -35,6 +35,8 @@ function loadSettings(): Record<string, unknown> {
   return availableSettings;
 }
 
+export const legacyGlobalHotKeysEnabled = false;
+
 export const Settings = new Proxy({} as Record<string, unknown>, {
   get(_target, property) {
     const settings = loadSettings();

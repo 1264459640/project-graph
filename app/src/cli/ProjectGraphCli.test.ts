@@ -1060,7 +1060,13 @@ process.stdout.write(JSON.stringify({ status: "error", code: "PROJECT_LOAD_FAILE
         stderr: "",
       });
       const result = await runCliAsyncWithEnvironment(
-        { HOME: settingsHome, COREPACK_HOME: process.env.COREPACK_HOME ?? join(homedir(), ".cache/node/corepack") },
+        {
+          HOME: settingsHome,
+          USERPROFILE: settingsHome,
+          APPDATA: join(settingsHome, "AppData", "Roaming"),
+          XDG_DATA_HOME: join(settingsHome, ".local", "share"),
+          COREPACK_HOME: process.env.COREPACK_HOME ?? join(homedir(), ".cache/node/corepack"),
+        },
         "tool",
         "invoke",
         "recognize_image",

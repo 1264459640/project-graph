@@ -17,14 +17,23 @@ const ownershipHelperFileName =
   process.platform === "win32" ? "project-graph-ownership-helper.exe" : "project-graph-ownership-helper";
 
 function run(args: readonly string[]): void {
-  const result = spawnSync("pnpm", args, {
-    cwd: repositoryRoot,
-    encoding: "utf8",
-    env: process.env,
-  });
+  const result =
+    process.platform === "win32"
+      ? spawnSync(["pnpm.cmd", ...args.map((arg) => `"${arg}"`)].join(" "), {
+          cwd: repositoryRoot,
+          encoding: "utf8",
+          env: process.env,
+          shell: true,
+        })
+      : spawnSync("pnpm", args, {
+          cwd: repositoryRoot,
+          encoding: "utf8",
+          env: process.env,
+        });
+  if (result.error) throw result.error;
   if (result.status === 0) return;
-  process.stdout.write(result.stdout);
-  process.stderr.write(result.stderr);
+  process.stdout.write(result.stdout ?? "");
+  process.stderr.write(result.stderr ?? "");
   process.exit(result.status ?? 1);
 }
 
