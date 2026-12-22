@@ -1132,10 +1132,10 @@ settings:
     description: |
       When enabled, the collision box border thickness will automatically adjust based on zoom level.
   showKeyBindHint:
-    title: Show Key Bind Hints When Pressing Modifier Keys
+    title: Show Key Bind Hints
     description: |
-      When enabled, matching keyboard shortcut hints will be displayed when pressing modifier keys (Ctrl/Alt/Shift/Win on Windows or ⌘/⌥/⇧/⌃ on Mac).
-      Hold the modifier key to view the first page of shortcuts, release and press again to page through more.
+      Hold modifier keys to see available matching shortcuts. When nodes or edges are selected, sequential shortcuts stay visible.
+      Shortcuts are sorted by usage frequency, and pressing a prefix keeps showing valid continuations until none remain.
   showEditModeHint:
     title: Text Node Edit Mode Hints
     description: |

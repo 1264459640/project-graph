@@ -3,6 +3,7 @@ import { activeResourceTabAtom, activeTabAtom, store } from "@/state";
 import {
   formatEmacsKey,
   matchEmacsKeyPress,
+  matchSingleEmacsKey,
   parseSingleEmacsKey,
   transEmacsKeyWinToMac,
   transformedKeys,
@@ -55,6 +56,107 @@ export namespace KeyBindsUI {
   let allUIKeyBinds: UIKeyBind[] = [];
   const inputInterceptors = new Set<KeyBindInputInterceptor>();
 
+  const USAGE_STORE_NAME = "keybind-usage.json";
+  const usageCounts = new Map<string, number>();
+  let usageLoaded = false;
+  let usageSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function reportStoreError(error: unknown) {
+    window.dispatchEvent(new ErrorEvent("error", { error }));
+  }
+
+  async function loadUsageCounts(store: Awaited<ReturnType<typeof createStore>>) {
+    if (usageLoaded) return;
+    usageLoaded = true;
+    const saved = await store.get<Record<string, number>>("counts");
+    if (saved && typeof saved === "object") {
+      for (const [id, count] of Object.entries(saved)) {
+        if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+          usageCounts.set(id, count);
+        }
+      }
+    }
+  }
+
+  async function saveUsageCounts() {
+    const store = await createStore(USAGE_STORE_NAME);
+    await store.set("counts", Object.fromEntries(usageCounts));
+    await store.save();
+  }
+
+  function scheduleUsageSave() {
+    if (usageSaveTimer !== null) return;
+    usageSaveTimer = setTimeout(() => {
+      usageSaveTimer = null;
+      saveUsageCounts().catch(reportStoreError);
+    }, 1000);
+  }
+
+  export function getKeyBindUsageCount(id: string): number {
+    return usageCounts.get(id) ?? 0;
+  }
+
+  function recordKeyBindUsage(id: string) {
+    usageCounts.set(id, (usageCounts.get(id) ?? 0) + 1);
+    scheduleUsageSave();
+  }
+
+  export type KeyBindHintInputState =
+    | { kind: "idle" }
+    | { kind: "unmatched" }
+    | { kind: "prefix"; events: readonly (KeyboardEvent | MouseEvent | WheelEvent)[] };
+
+  let hintInputState: KeyBindHintInputState = { kind: "idle" };
+  let hintStateRevision = 0;
+
+  function setHintInputState(state: KeyBindHintInputState) {
+    hintInputState = state;
+    hintStateRevision++;
+  }
+
+  function getTrailingKeyEvents(): (KeyboardEvent | MouseEvent | WheelEvent)[] {
+    const events = userEventQueue.arrayList;
+    let start = events.length;
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (!(events[i] instanceof KeyboardEvent)) break;
+      start = i;
+    }
+    return events.slice(start);
+  }
+
+  function findLongestPrefixLength(events: readonly (KeyboardEvent | MouseEvent | WheelEvent)[]) {
+    let bestLength = 0;
+    for (const uiKeyBind of allUIKeyBinds) {
+      if (!uiKeyBind.isEnabled || uiKeyBind.isContinuous) continue;
+      const tokens = uiKeyBind.key.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length <= 1) continue;
+      const maxLength = Math.min(events.length, tokens.length - 1);
+      for (let length = maxLength; length > bestLength; length--) {
+        const eventSlice = events.slice(events.length - length);
+        let matched = true;
+        for (let i = 0; i < length; i++) {
+          if (!matchSingleEmacsKey(tokens[i], eventSlice[i])) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          bestLength = length;
+          break;
+        }
+      }
+    }
+    return bestLength;
+  }
+
+  export function getKeyBindHintInputState(): KeyBindHintInputState {
+    return hintInputState;
+  }
+
+  export function getKeyBindHintStateRevision(): number {
+    return hintStateRevision;
+  }
+
   export function registerInputInterceptor(interceptor: KeyBindInputInterceptor): () => void {
     inputInterceptors.add(interceptor);
     return () => inputInterceptors.delete(interceptor);
@@ -104,6 +206,8 @@ export namespace KeyBindsUI {
     if (!keyBind || !keyBind.isEnabled || !(await keyBind.when(project))) return false;
     const actionProject = keyBind.id.startsWith("ext:") && project ? proxy(project) : project;
     await keyBind.onPress(actionProject);
+    recordKeyBindUsage(keyBind.id);
+    setHintInputState({ kind: "idle" });
     if (keyBind.onRelease) {
       await new Promise((resolve) => setTimeout(resolve, 100));
       await keyBind.onRelease(actionProject);
@@ -212,7 +316,8 @@ export namespace KeyBindsUI {
    * 否则再注册默认快捷键
    */
   export async function registerAllUIKeyBinds() {
-    const store = await createStore("keybinds2.json");
+    const [usageStore, store] = await Promise.all([createStore(USAGE_STORE_NAME), createStore("keybinds2.json")]);
+    await loadUsageCounts(usageStore);
     for (const keybind of allKeyBinds.filter((keybindItem) => !keybindItem.isGlobal)) {
       const savedData = await store.get<any>(keybind.id);
       let key: string;
@@ -518,6 +623,7 @@ export namespace KeyBindsUI {
       if (maxExecutedLength >= 0 && seqLength < maxExecutedLength) break;
       if (!(await uiKeyBind.when(activeProject))) continue;
       uiKeyBind.onPress(uiKeyBind.id.startsWith("ext:") && activeProject ? proxy(activeProject) : activeProject);
+      recordKeyBindUsage(uiKeyBind.id);
       if (uiKeyBind.onRelease && uiKeyBind.key.length === 1) {
         pressedSingleKeyBinds.add(uiKeyBind.key);
       }
@@ -534,9 +640,11 @@ export namespace KeyBindsUI {
     enqueue(event);
     if (await interceptInput(event)) {
       event.preventDefault();
+      setHintInputState({ kind: "idle" });
       return;
     }
     await check();
+    setHintInputState({ kind: "idle" });
   }
   async function onMouseUp(event: MouseEvent) {
     for (const interceptor of inputInterceptors) {
@@ -548,15 +656,22 @@ export namespace KeyBindsUI {
     if (!shouldProcessKeyboardEvent()) {
       // 清空队列，防止事件积累
       userEventQueue.clear();
+      setHintInputState({ kind: "idle" });
       return;
     }
-    if (["control", "alt", "shift", "meta"].includes(event.key.toLowerCase())) return;
+    if (["control", "alt", "shift", "meta"].includes(event.key.toLowerCase())) {
+      if (hintInputState.kind === "unmatched") {
+        setHintInputState({ kind: "idle" });
+      }
+      return;
+    }
 
     const activeProject = getFocusedProject();
 
     enqueue(event);
     if (await interceptInput(event)) {
       event.preventDefault();
+      setHintInputState({ kind: "idle" });
       return;
     }
 
@@ -581,6 +696,7 @@ export namespace KeyBindsUI {
         if (!(await uiKeyBind.when(activeProject))) continue;
         pressedContinuousKeyBindIds.add(uiKeyBind.id);
         uiKeyBind.onPress(activeProject);
+        recordKeyBindUsage(uiKeyBind.id);
         continuousExecuted = true;
       }
     }
@@ -588,6 +704,17 @@ export namespace KeyBindsUI {
 
     // ——序列型快捷键路径——
     const sequenceExecuted = await check();
+
+    if (continuousExecuted || sequenceExecuted) {
+      setHintInputState({ kind: "idle" });
+    } else {
+      const trailingKeyEvents = getTrailingKeyEvents();
+      if (trailingKeyEvents.length > 0 && findLongestPrefixLength(trailingKeyEvents) > 0) {
+        setHintInputState({ kind: "prefix", events: trailingKeyEvents });
+      } else {
+        setHintInputState({ kind: "unmatched" });
+      }
+    }
 
     // 只要有快捷键被执行，就阻止浏览器默认行为（防止 Tab 跳焦点、方向键滚动页面等）
     if (continuousExecuted || sequenceExecuted) {
@@ -637,8 +764,12 @@ export namespace KeyBindsUI {
   }
   async function onWheel(event: WheelEvent) {
     enqueue(event);
-    if (await interceptInput(event)) return;
+    if (await interceptInput(event)) {
+      setHintInputState({ kind: "idle" });
+      return;
+    }
     await check();
+    setHintInputState({ kind: "idle" });
   }
 
   /**
