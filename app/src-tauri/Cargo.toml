@@ -38,6 +38,7 @@ tauri-plugin-deep-link = "2.6.2"
 regex = "1.12.3"
 dirs = "6"
 sha2 = "0.10.9"
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "linux-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

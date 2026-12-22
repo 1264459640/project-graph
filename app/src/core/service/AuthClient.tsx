@@ -1,3 +1,4 @@
+import { getCachedAuthToken } from "@/core/service/AuthTokenStore";
 import { fetch } from "@tauri-apps/plugin-http";
 import { createAuthClient } from "better-auth/client";
 
@@ -32,7 +33,14 @@ export function createAuthClientFor(baseUrl: string): AppAuthClient | null {
     baseURL: `${normalized}/api/auth`,
     plugins: [],
     fetchOptions: {
-      customFetchImpl: fetch,
+      customFetchImpl: (input, init) => {
+        const token = getCachedAuthToken(normalized);
+        const headers = new Headers(init?.headers);
+        if (token && !headers.has("authorization")) {
+          headers.set("Authorization", `Bearer ${token}`);
+        }
+        return fetch(input as Parameters<typeof fetch>[0], { ...init, headers } as Parameters<typeof fetch>[1]);
+      },
     },
   });
   clientCache.set(normalized, client);
