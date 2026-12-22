@@ -1,191 +1,245 @@
 import { Project, service } from "@/core/Project";
 import { Settings } from "@/core/service/Settings";
-import { allKeyBinds } from "./shortcutKeysRegister";
-import { parseEmacsKey, parseSingleEmacsKey } from "@/utils/emacs";
-import { isMac } from "@/utils/platform";
+import { matchSingleEmacsKey, parseSingleEmacsKey } from "@/utils/emacs";
 import { Vector } from "@graphif/data-structures";
 import { getTextSize } from "@/utils/font";
-import { KeyBindsUI, type UIKeyBind } from "./KeyBindsUI";
+import { KeyBindsUI } from "./KeyBindsUI";
 import { formatKeyBindSequenceToString } from "@/utils/keyDisplay";
 import i18next from "i18next";
 
-// 根据 UI 缩放比例计算缩放后的字号
 function scaledFontSize(base: number): number {
   return base * (Settings.uiScalePercent / 100);
 }
 
+interface ModifierState {
+  control: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+}
+
+interface HintBind {
+  id: string;
+  key: string;
+  tokens: string[];
+  title: string;
+  order: number;
+  usage: number;
+  isContinuous: boolean;
+  firstModifiers: ModifierState;
+}
+
+interface HintItem {
+  id: string;
+  displayKey: string;
+  title: string;
+}
+
+interface PrefixHintCandidate {
+  item: HintItem;
+  usage: number;
+  order: number;
+  remainingLength: number;
+}
+
 /**
  * 快捷键提示引擎
- * 当按下修饰键时，显示匹配的快捷键提示
+ * 提示数据来自 KeyBindsUI 注册的真实快捷键与输入状态
  */
 @service("keyBindHintEngine")
 export class KeyBindHintEngine {
   constructor(private readonly project: Project) {}
 
-  // 每页显示的快捷键数量
   private readonly ITEMS_PER_PAGE = 10;
 
-  // 当前页码
   private currentPage = 0;
-
-  // 当前匹配的修饰键组合
-  private currentModifierCombo: string = "";
-
-  // 上一次按下的修饰键组合（用于检测翻页）
-  private lastModifierCombo: string = "";
-
-  // 是否正在显示提示
-  private isShowingHint = false;
-
-  // 检测是否有其他键被按下（用于重置翻页计数器）
-  private hasOtherKeyPressed = false;
-
-  // 记录修饰键是否已经松开过（用于翻页检测）
+  private currentModifierCombo = "";
+  private lastModifierCombo = "";
   private hasModifierReleased = false;
+  private pendingPageAdvance = false;
 
-  // 缓存的快捷键列表
-  private cachedKeyBinds: Array<{
-    id: string;
-    key: string;
-    displayKey: string;
-    title: string;
-  }> = [];
+  private hintMode: "none" | "modifier" | "persistent" | "prefix" = "none";
+  private items: HintItem[] = [];
 
-  /**
-   * 获取当前按下的修饰键组合
-   * 返回的是存储格式（C-表示Ctrl/Meta，M-表示Meta/Ctrl）
-   */
-  private getCurrentModifierCombo(): string {
-    const modifiers: string[] = [];
+  private activeBinds: HintBind[] = [];
+  private lastActiveRefresh = 0;
+  private lastInputRevision = -1;
+  private lastModifierSnapshot = "";
+
+  private getPressedModifiers(): ModifierState {
     const pressingKeys = this.project.controller.pressingKeySet;
-
-    // 按照固定顺序检查修饰键
-    // 在Mac上，meta对应M-，control对应C-
-    // 在Windows上，control对应C-，meta对应M-
-    if (pressingKeys.has(isMac ? "meta" : "control")) modifiers.push("C");
-    if (pressingKeys.has("alt")) modifiers.push("A");
-    if (pressingKeys.has("shift")) modifiers.push("S");
-    if (pressingKeys.has(isMac ? "control" : "meta")) modifiers.push("M");
-
-    return modifiers.join("-");
+    return {
+      control: pressingKeys.has("control"),
+      alt: pressingKeys.has("alt"),
+      shift: pressingKeys.has("shift"),
+      meta: pressingKeys.has("meta"),
+    };
   }
 
-  /**
-   * 检查是否只按下了修饰键（没有其他普通键）
-   */
   private isOnlyModifiersPressed(): boolean {
     const pressingKeys = this.project.controller.pressingKeySet;
-
     for (const key of pressingKeys) {
       if (!["control", "alt", "shift", "meta"].includes(key)) {
         return false;
       }
     }
-    return pressingKeys.size > 0;
+    return true;
   }
 
-  /**
-   * 将存储格式的修饰键组合转换为显示格式
-   * 用于匹配快捷键时，考虑Mac的键位转换
-   */
-  private convertModifierComboForMatching(combo: string): string {
-    if (!isMac || !combo) return combo;
-
-    // 在Mac上，存储的C-实际上是M-（Meta/Command）
-    // 存储的M-实际上是C-（Control）
-    const parts = combo.split("-");
-    const convertedParts = parts.map((p) => {
-      if (p === "C") return "M";
-      if (p === "M") return "C";
-      return p;
-    });
-    return convertedParts.join("-");
+  private getModifierSnapshot(modifiers: ModifierState): string {
+    return [
+      modifiers.control ? "C" : "",
+      modifiers.alt ? "A" : "",
+      modifiers.shift ? "S" : "",
+      modifiers.meta ? "M" : "",
+    ].join("");
   }
 
-  /**
-   * 检查快捷键是否匹配当前的修饰键组合
-   */
-  private isKeyBindMatchModifier(key: string, modifierCombo: string): boolean {
-    // 解析快捷键
-    const parsed = parseSingleEmacsKey(key);
-    const parsedList = parseEmacsKey(key);
-
-    // 构建快捷键的修饰键组合（存储格式）
-    const keyModifiers: string[] = [];
-    if (parsedList.some((p) => p.control)) keyModifiers.push("C");
-    if (parsedList.some((p) => p.alt)) keyModifiers.push("A");
-    if (parsedList.some((p) => p.shift)) keyModifiers.push("S");
-    if (parsedList.some((p) => p.meta)) keyModifiers.push("M");
-
-    const keyModifierCombo = keyModifiers.join("-");
-
-    // 将当前按下的修饰键组合转换为匹配格式
-    const matchCombo = this.convertModifierComboForMatching(modifierCombo);
-
-    // 完全匹配
-    if (keyModifierCombo === matchCombo) {
-      // 确保快捷键有普通按键（不只是修饰键）
-      return parsed.key.length > 0 && !["control", "alt", "shift", "meta"].includes(parsed.key);
-    }
-
-    return false;
-  }
-
-  /**
-   * 获取所有匹配的快捷键
-   * O(N)
-   */
-  private getMatchingKeyBinds(modifierCombo: string): Array<{
-    id: string;
-    key: string;
-    displayKey: string;
-    title: string;
-  }> {
-    const result: Array<{
-      id: string;
-      key: string;
-      displayKey: string;
-      title: string;
-    }> = [];
-
-    // 从 KeyBindsUI 获取所有已注册的快捷键
-    const allUIKeyBinds = KeyBindsUI.getAllUIKeyBinds();
-
-    for (const keyBind of allKeyBinds) {
-      // 跳过全局快捷键
-      if (keyBind.isGlobal) continue;
-
-      // 获取当前快捷键的配置
-      const uiKeyBind = allUIKeyBinds.find((kb: UIKeyBind) => kb.id === keyBind.id);
-      if (uiKeyBind && !uiKeyBind.isEnabled) continue;
-
-      const key = uiKeyBind?.key || keyBind.defaultKey;
-
-      // 检查是否匹配当前修饰键组合
-      if (this.isKeyBindMatchModifier(key, modifierCombo)) {
-        // 使用复用的函数格式化按键显示
-        const displayKey = formatKeyBindSequenceToString(key);
-
-        result.push({
-          id: keyBind.id,
-          key: key,
-          displayKey: displayKey,
-          title: this.getKeyBindTitle(keyBind.id),
-        });
-      }
-    }
-
-    return result;
-  }
-
-  /**
-   * 获取快捷键标题
-   * 从 i18n 翻译文件中读取
-   */
   private getKeyBindTitle(id: string): string {
-    // 使用 i18next 直接从翻译文件读取
     const translation = i18next.t(`${id}.title`, { ns: "keyBinds", defaultValue: "" });
     return translation || id;
+  }
+
+  private refreshActiveBinds(force: boolean) {
+    const now = performance.now();
+    if (!force && now - this.lastActiveRefresh < 200) return;
+    this.lastActiveRefresh = now;
+
+    const result: HintBind[] = [];
+    const allUIKeyBinds = KeyBindsUI.getAllUIKeyBinds();
+    let order = 0;
+
+    for (const uiKeyBind of allUIKeyBinds) {
+      if (!uiKeyBind.isEnabled || !uiKeyBind.key.trim()) continue;
+      const whenResult = uiKeyBind.when(this.project);
+      if (whenResult === false) continue;
+
+      const tokens = uiKeyBind.key.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) continue;
+
+      const first = parseSingleEmacsKey(tokens[0]);
+      result.push({
+        id: uiKeyBind.id,
+        key: uiKeyBind.key,
+        tokens,
+        title: this.getKeyBindTitle(uiKeyBind.id),
+        order: order++,
+        usage: KeyBindsUI.getKeyBindUsageCount(uiKeyBind.id),
+        isContinuous: !!uiKeyBind.isContinuous,
+        firstModifiers: {
+          control: first.control,
+          alt: first.alt,
+          shift: first.shift,
+          meta: first.meta,
+        },
+      });
+    }
+
+    this.activeBinds = result;
+  }
+
+  private hasSelectionContext(): boolean {
+    return (
+      this.project.stageManager.getSelectedStageObjects().length > 0 ||
+      this.project.rectangleSelect.getRectangle() !== null
+    );
+  }
+
+  private getModifierItems(modifiers: ModifierState): HintItem[] {
+    return this.activeBinds
+      .filter((bind) => {
+        const first = bind.firstModifiers;
+        return (
+          first.control === modifiers.control &&
+          first.alt === modifiers.alt &&
+          first.shift === modifiers.shift &&
+          first.meta === modifiers.meta
+        );
+      })
+      .sort((a, b) => {
+        if (b.usage !== a.usage) return b.usage - a.usage;
+        if (a.tokens.length !== b.tokens.length) return a.tokens.length - b.tokens.length;
+        return a.order - b.order;
+      })
+      .map((bind) => ({
+        id: bind.id,
+        displayKey: formatKeyBindSequenceToString(bind.key),
+        title: bind.title,
+      }));
+  }
+
+  private getPersistentItems(): HintItem[] {
+    return this.activeBinds
+      .filter((bind) => {
+        if (bind.isContinuous || bind.tokens.length <= 1) return false;
+        const first = bind.firstModifiers;
+        return !first.control && !first.alt && !first.shift && !first.meta;
+      })
+      .sort((a, b) => {
+        if (b.usage !== a.usage) return b.usage - a.usage;
+        if (a.tokens.length !== b.tokens.length) return a.tokens.length - b.tokens.length;
+        return a.order - b.order;
+      })
+      .map((bind) => ({
+        id: bind.id,
+        displayKey: formatKeyBindSequenceToString(bind.key),
+        title: bind.title,
+      }));
+  }
+
+  private getPrefixItems(events: readonly (KeyboardEvent | MouseEvent | WheelEvent)[]): HintItem[] {
+    const candidates: PrefixHintCandidate[] = [];
+
+    for (const bind of this.activeBinds) {
+      if (bind.isContinuous) continue;
+      const maxLength = Math.min(events.length, bind.tokens.length - 1);
+      let matchedLength = 0;
+      for (let length = maxLength; length >= 1; length--) {
+        const eventStart = events.length - length;
+        let matched = true;
+        for (let i = 0; i < length; i++) {
+          if (!matchSingleEmacsKey(bind.tokens[i], events[eventStart + i])) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          matchedLength = length;
+          break;
+        }
+      }
+      if (matchedLength === 0) continue;
+
+      const remainingTokens = bind.tokens.slice(matchedLength);
+      if (remainingTokens.length === 0) continue;
+
+      candidates.push({
+        item: {
+          id: bind.id,
+          displayKey: formatKeyBindSequenceToString(remainingTokens.join(" ")),
+          title: bind.title,
+        },
+        usage: bind.usage,
+        order: bind.order,
+        remainingLength: remainingTokens.length,
+      });
+    }
+
+    return candidates
+      .sort((a, b) => {
+        if (b.usage !== a.usage) return b.usage - a.usage;
+        if (a.remainingLength !== b.remainingLength) return a.remainingLength - b.remainingLength;
+        return a.order - b.order;
+      })
+      .map((candidate) => candidate.item);
+  }
+
+  private resetModifierPaging() {
+    this.currentPage = 0;
+    this.currentModifierCombo = "";
+    this.lastModifierCombo = "";
+    this.hasModifierReleased = false;
+    this.pendingPageAdvance = false;
   }
 
   /**
@@ -193,95 +247,107 @@ export class KeyBindHintEngine {
    * 在主渲染循环中调用
    */
   update() {
-    const modifierCombo = this.getCurrentModifierCombo();
+    const inputState = KeyBindsUI.getKeyBindHintInputState();
+    const inputRevision = KeyBindsUI.getKeyBindHintStateRevision();
+    const modifiers = this.getPressedModifiers();
+    const modifierSnapshot = this.getModifierSnapshot(modifiers);
 
-    // 如果没有按下修饰键，重置状态
-    if (!this.isOnlyModifiersPressed()) {
-      // 检测是否有其他键被按下
-      const pressingKeys = this.project.controller.pressingKeySet;
-      if (pressingKeys.size > 0) {
-        this.hasOtherKeyPressed = true;
-      }
+    const forceRefresh = inputRevision !== this.lastInputRevision || modifierSnapshot !== this.lastModifierSnapshot;
+    this.refreshActiveBinds(forceRefresh);
+    this.lastInputRevision = inputRevision;
+    this.lastModifierSnapshot = modifierSnapshot;
 
-      // 如果之前有显示提示，现在松开了，标记为已松开
-      if (this.isShowingHint) {
-        this.hasModifierReleased = true;
-      }
-
-      this.isShowingHint = false;
-
-      // 如果之前显示了提示，现在松开了，且有其他键被按下，则重置翻页计数器
-      if (this.lastModifierCombo && this.hasOtherKeyPressed) {
-        this.currentPage = 0;
-        this.hasOtherKeyPressed = false;
-        this.hasModifierReleased = false;
-        this.currentModifierCombo = "";
-      }
-
-      this.lastModifierCombo = "";
+    if (inputState.kind === "prefix") {
+      this.resetModifierPaging();
+      this.items = this.getPrefixItems(inputState.events);
+      this.hintMode = this.items.length > 0 ? "prefix" : "none";
       return;
     }
 
-    // 只按下了修饰键
-    this.isShowingHint = true;
-
-    // 检测是否是新的修饰键按下事件
-    if (modifierCombo !== this.lastModifierCombo) {
-      // 如果是相同的修饰键组合再次按下（翻页）
-      // 需要满足：
-      // 1. 当前按下的组合和之前记录的组合相同
-      // 2. 修饰键曾经松开过（hasModifierReleased为true）
-      if (modifierCombo === this.currentModifierCombo && this.hasModifierReleased) {
-        const totalPages = Math.ceil(this.cachedKeyBinds.length / this.ITEMS_PER_PAGE);
-        // 翻到下一页，如果已经是最后一页则回到第一页
-        this.currentPage = (this.currentPage + 1) % totalPages;
-        this.hasModifierReleased = false;
-      } else if (modifierCombo !== this.currentModifierCombo) {
-        // 不同的修饰键组合，重置页码
-        this.currentPage = 0;
-        this.currentModifierCombo = modifierCombo;
-        this.hasModifierReleased = false;
-        // 重新获取匹配的快捷键
-        this.cachedKeyBinds = this.getMatchingKeyBinds(modifierCombo);
-      }
+    if (inputState.kind === "unmatched") {
+      this.resetModifierPaging();
+      this.items = [];
+      this.hintMode = "none";
+      return;
     }
 
-    this.lastModifierCombo = modifierCombo;
+    if (!this.isOnlyModifiersPressed()) {
+      if (this.lastModifierCombo) {
+        this.lastModifierCombo = "";
+        this.hasModifierReleased = true;
+      }
+      this.items = [];
+      this.hintMode = "none";
+      return;
+    }
+
+    const modifierCombo = modifierSnapshot;
+    if (modifierCombo) {
+      if (modifierCombo !== this.lastModifierCombo) {
+        if (modifierCombo === this.currentModifierCombo && this.hasModifierReleased) {
+          this.pendingPageAdvance = true;
+        } else if (modifierCombo !== this.currentModifierCombo) {
+          this.currentPage = 0;
+          this.currentModifierCombo = modifierCombo;
+        }
+        this.hasModifierReleased = false;
+        this.lastModifierCombo = modifierCombo;
+      }
+
+      this.items = this.getModifierItems(modifiers);
+      if (this.pendingPageAdvance) {
+        const totalPages = Math.max(1, Math.ceil(this.items.length / this.ITEMS_PER_PAGE));
+        this.currentPage = (this.currentPage + 1) % totalPages;
+        this.pendingPageAdvance = false;
+      }
+      this.hintMode = this.items.length > 0 ? "modifier" : "none";
+      return;
+    }
+
+    if (this.lastModifierCombo) {
+      this.lastModifierCombo = "";
+      this.hasModifierReleased = true;
+    }
+    this.pendingPageAdvance = false;
+
+    if (!this.hasSelectionContext()) {
+      this.items = [];
+      this.hintMode = "none";
+      return;
+    }
+
+    this.items = this.getPersistentItems();
+    this.hintMode = this.items.length > 0 ? "persistent" : "none";
   }
 
   /**
    * 渲染快捷键提示
    */
   render() {
-    if (!Settings.showKeyBindHint || !this.isShowingHint || this.cachedKeyBinds.length === 0) {
+    if (!Settings.showKeyBindHint || this.hintMode === "none" || this.items.length === 0) {
       return;
     }
 
-    const totalPages = Math.ceil(this.cachedKeyBinds.length / this.ITEMS_PER_PAGE);
-    const actualPage = Math.min(this.currentPage, totalPages - 1);
+    const totalPages = Math.ceil(this.items.length / this.ITEMS_PER_PAGE);
+    const actualPage = this.hintMode === "modifier" ? Math.min(this.currentPage, totalPages - 1) : 0;
 
-    // 获取当前页的快捷键
     const startIndex = actualPage * this.ITEMS_PER_PAGE;
-    const endIndex = Math.min(startIndex + this.ITEMS_PER_PAGE, this.cachedKeyBinds.length);
-    const pageItems = this.cachedKeyBinds.slice(startIndex, endIndex);
+    const endIndex = Math.min(startIndex + this.ITEMS_PER_PAGE, this.items.length);
+    const pageItems = this.items.slice(startIndex, endIndex);
 
     const scale = Settings.uiScalePercent / 100;
 
-    // 计算起始位置（在左下角按键提示的上方）
     const margin = 10 * scale;
     const lineHeight = 28 * scale;
     const startY = this.project.renderer.h - 140 * scale - pageItems.length * lineHeight;
 
-    // 渲染每个快捷键提示
     for (let i = 0; i < pageItems.length; i++) {
       const item = pageItems[i];
       const y = startY + i * lineHeight;
 
-      // 使用复用的函数格式化修饰键组合
       let currentX = margin;
 
       const keyFontSize = scaledFontSize(16);
-      // 渲染按键
       this.project.textRenderer.renderText(
         item.displayKey,
         new Vector(currentX, y),
@@ -291,7 +357,6 @@ export class KeyBindHintEngine {
       currentX += getTextSize(item.displayKey, keyFontSize).x;
 
       const titleFontSize = scaledFontSize(12);
-      // 渲染标题
       this.project.textRenderer.renderText(
         item.title,
         new Vector(currentX + 15 * scale, y + 2 * scale),
@@ -300,8 +365,7 @@ export class KeyBindHintEngine {
       );
     }
 
-    // 渲染页码指示器
-    if (totalPages > 1) {
+    if (this.hintMode === "modifier" && totalPages > 1) {
       const pageIndicator = `${actualPage + 1}/${totalPages}`;
       this.project.textRenderer.renderText(
         pageIndicator,
