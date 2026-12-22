@@ -9,7 +9,7 @@ import { ReferenceManager } from "@/core/stage/stageManager/concreteMethods/Stag
 import { convertLatexNodes } from "@/core/stage/stageObject/tools/convertLatexNodes";
 import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
 import { TabWorkspace } from "@/core/TabWorkspace";
-import { activeTabAtom, store, tabsAtom } from "@/state";
+import { activeResourceTabAtom, activeTabAtom, store, tabsAtom } from "@/state";
 import AutoCompleteWindow from "@/sub/AutoCompleteWindow";
 import { DateChecker } from "@/utils/dateChecker";
 import { PathString } from "@/utils/pathString";
@@ -104,6 +104,7 @@ export async function autoChangeTextNodeToReferenceBlock(project: Project, textN
   // 将新项目加入项目列表并切换
   store.set(tabsAtom, [...store.get(tabsAtom), newProject]);
   store.set(activeTabAtom, newProject);
+  store.set(activeResourceTabAtom, newProject);
 
   // 在原项目中创建引用块
   await TextNodeSmartTools.changeTextNodeToReferenceBlock(project);

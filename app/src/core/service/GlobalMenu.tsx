@@ -311,6 +311,7 @@ export async function onOpenFile(uri?: URI, source: string = "unknown"): Promise
             store.set(tabsAtom, [...store.get(tabsAtom), tab]);
             finishOpeningProject(tab instanceof Project ? tab : undefined);
             store.set(activeTabAtom, tab);
+            if (isResourceTab(tab)) store.set(activeResourceTabAtom, tab);
             const project = tab instanceof Project ? tab : undefined;
             await RecentFileManager.addRecentFileByUri(uri);
             if (
@@ -568,6 +569,7 @@ export async function createFileAtCurrentProjectDir(activeProject: Project | und
               // 更新项目列表和活动项目
               store.set(tabsAtom, [...store.get(tabsAtom), newProject]);
               store.set(activeTabAtom, newProject);
+              store.set(activeResourceTabAtom, newProject);
               await RecentFileManager.addRecentFileByUri(newUri);
               await refresh();
               toast.success(`成功创建新文件：${fileName}.prg`);
