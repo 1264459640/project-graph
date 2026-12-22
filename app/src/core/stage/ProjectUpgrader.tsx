@@ -342,6 +342,25 @@ export namespace ProjectUpgrader {
    * @param metadata 原始metadata
    * @returns 升级后的N版本数据和metadata
    */
+  function walkSerializedModels(
+    value: unknown,
+    visitor: (item: Record<string, any>) => void,
+    seen: WeakSet<object> = new WeakSet(),
+  ) {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const child of value) walkSerializedModels(child, visitor, seen);
+      return;
+    }
+    const object = value as Record<string, any>;
+    if (typeof object._ === "string" && typeof object.uuid === "string") visitor(object);
+    for (const [key, child] of Object.entries(object)) {
+      if (key === "_" || key === "$" || key === "customData") continue;
+      walkSerializedModels(child, visitor, seen);
+    }
+  }
+
   export function upgradeNAnyToNLatest(data: any[], metadata: any): [any[], PrgMetadata] {
     const currentVersion = metadata?.version || "2.0.0";
 
@@ -391,14 +410,14 @@ export namespace ProjectUpgrader {
    */
   function convertN1toN2(data: any[], metadata: any): [any[], PrgMetadata] {
     // 为LineEdge添加lineType属性，默认值为'solid'
-    for (const item of data) {
+    walkSerializedModels(data, (item) => {
       if (item._ === "LineEdge") {
         // 如果lineType属性不存在，添加默认值
         if (!item.lineType) {
           item.lineType = "solid";
         }
       }
-    }
+    });
     return [data, { ...metadata, version: "2.1.0" }];
   }
 
@@ -410,14 +429,14 @@ export namespace ProjectUpgrader {
    */
   function convertN2toN3(data: any[], metadata: any): [any[], PrgMetadata] {
     // 为TextNode添加fontScaleLevel属性，默认值为0
-    for (const item of data) {
+    walkSerializedModels(data, (item) => {
       if (item._ === "TextNode") {
         // 如果fontScaleLevel属性不存在，添加默认值
         if (item.fontScaleLevel === undefined) {
           item.fontScaleLevel = 0;
         }
       }
-    }
+    });
     return [data, { ...metadata, version: "2.2.0" }];
   }
 
@@ -453,13 +472,13 @@ export namespace ProjectUpgrader {
    * @returns 2.5.0版本数据和metadata
    */
   function convertN5toN6(data: any[], metadata: any): [any[], PrgMetadata] {
-    for (const item of data) {
+    walkSerializedModels(data, (item) => {
       if (item._ === "LineEdge" || item._ === "ArcEdge") {
         if (item.arrowType === undefined) {
           item.arrowType = "default";
         }
       }
-    }
+    });
     return [data, { ...metadata, version: "2.5.0" }];
   }
 
@@ -472,7 +491,7 @@ export namespace ProjectUpgrader {
    * @returns 2.6.0版本数据和metadata
    */
   function convertN6toN7(data: any[], metadata: any): [any[], PrgMetadata] {
-    for (const item of data) {
+    walkSerializedModels(data, (item) => {
       if (item._ === "MultiTargetUndirectedEdge") {
         if (item.lineType === undefined) {
           item.lineType = "solid";
@@ -486,7 +505,7 @@ export namespace ProjectUpgrader {
           item.borderStyle = "solid";
         }
       }
-    }
+    });
     return [data, { ...metadata, version: "2.6.0" }];
   }
 
@@ -498,13 +517,13 @@ export namespace ProjectUpgrader {
    * @returns 2.7.0版本数据和metadata
    */
   function convertN7toN8(data: any[], metadata: any): [any[], PrgMetadata] {
-    for (const item of data) {
+    walkSerializedModels(data, (item) => {
       if (item._ === "TextNode") {
         if (item.borderStyle === undefined) {
           item.borderStyle = "solid";
         }
       }
-    }
+    });
     return [data, { ...metadata, version: "2.7.0" }];
   }
 
@@ -521,6 +540,12 @@ export namespace ProjectUpgrader {
     const uuidMap = new Map<string, Record<string, any>>();
     const resultStage: Record<string, any>[] = [];
     const attachments = new Map<string, Blob>();
+    const warnings = new Map<string, number>();
+    const warnUnsupported = (label: string) => {
+      warnings.set(label, (warnings.get(label) ?? 0) + 1);
+    };
+    const entities: any[] = Array.isArray(json.entities) ? json.entities : [];
+    const associations: any[] = Array.isArray(json.associations) ? json.associations : [];
 
     const basePath = new Path(uri.fsPath).parent;
 
@@ -765,6 +790,7 @@ export namespace ProjectUpgrader {
           break;
         }
         default: {
+          warnUnsupported(`实体类型 ${entity.type}`);
           console.warn(`未知的实体类型${entity.type}`);
           break;
         }
@@ -777,22 +803,22 @@ export namespace ProjectUpgrader {
     }
 
     // Convert all top-level entities
-    for (const entity of json.entities) {
-      const data = await convertEntityVAnyToN1(entity, uuidMap, json.entities);
+    for (const entity of entities) {
+      const data = await convertEntityVAnyToN1(entity, uuidMap, entities);
       if (data) {
         resultStage.push(data);
       }
     }
 
     // Convert associations
-    for (const association of json.associations) {
+    for (const association of associations) {
       switch (association.type) {
         case "core:line_edge": {
           const fromNode = uuidMap.get(association.source);
           const toNode = uuidMap.get(association.target);
 
           if (!fromNode || !toNode) {
-            // toast.warning(`边 ${association.uuid} 关联的节点不存在: ${association.source} -> ${association.target}`);
+            warnUnsupported("端点缺失的连线");
             continue;
           }
 
@@ -815,7 +841,7 @@ export namespace ProjectUpgrader {
           const toNode = uuidMap.get(association.target);
 
           if (!fromNode || !toNode) {
-            // toast.warning(`边 ${association.uuid} 关联的节点不存在: ${association.source} -> ${association.target}`);
+            warnUnsupported("端点缺失的曲线连线");
             continue;
           }
 
@@ -832,11 +858,34 @@ export namespace ProjectUpgrader {
           break;
         }
         case "core:multi_target_undirected_edge": {
-          // 多源无向边
+          const targets = (Array.isArray(association.targets) ? association.targets : [])
+            .map((targetId: string) => uuidMap.get(targetId))
+            .filter(Boolean);
+          if (targets.length === 0) {
+            warnUnsupported("端点缺失的无向边");
+            continue;
+          }
+          resultStage.push({
+            _: "MultiTargetUndirectedEdge",
+            uuid: association.uuid,
+            associationList: targets,
+            text: association.text ?? "",
+            color: toColor(association.color),
+            rectRates: (Array.isArray(association.rectRates) && association.rectRates.length === targets.length
+              ? association.rectRates
+              : targets.map(() => [0.5, 0.5])
+            ).map((rate: number[]) => toVector(rate)),
+            centerRate: toVector(association.centerRate),
+            arrow: association.arrow ?? "none",
+            arrowType: association.arrowType ?? "default",
+            renderType: association.renderType ?? "line",
+            lineType: association.lineType ?? "solid",
+            padding: typeof association.padding === "number" ? association.padding : 10,
+          });
           break;
         }
         default: {
-          // 其他类型
+          warnUnsupported(`连线类型 ${association.type}`);
           break;
         }
       }
@@ -849,6 +898,10 @@ export namespace ProjectUpgrader {
       toast.warning("有图片节点，请保存当前prg文件后，再用软件重新打开此prg文件，才能正常显示图片。", {
         duration: 30000,
       });
+    }
+    if (warnings.size > 0) {
+      const summary = [...warnings.entries()].map(([label, count]) => `${label} ×${count}`).join("、");
+      toast.warning(`升级时发现无法转换的结构，已跳过：${summary}`, { duration: 30000 });
     }
 
     return { data: resultStage, attachments };
