@@ -91,6 +91,8 @@ class HistoryManagerTimeEfficient extends HistoryManagerAbs {
       this.currentIndex--;
       this.project.stage = this.get(this.currentIndex);
       this.project.stageManager.updateReferences();
+      this.project.projectState = ProjectState.Unsaved;
+      this.project.emit("stage-commit");
     }
 
     // 显示toast信息，与memoryEfficient版本保持一致
@@ -128,6 +130,8 @@ class HistoryManagerTimeEfficient extends HistoryManagerAbs {
       this.currentIndex++;
       this.project.stage = this.get(this.currentIndex);
       this.project.stageManager.updateReferences();
+      this.project.projectState = ProjectState.Unsaved;
+      this.project.emit("stage-commit");
     }
 
     // 显示toast信息，与memoryEfficient版本保持一致
@@ -288,6 +292,8 @@ class HistorymanagerMemoryEfficient extends HistoryManagerAbs {
       this.currentIndex--;
       this.project.stage = this.get(this.currentIndex);
       this.project.stageManager.updateReferences();
+      this.project.projectState = ProjectState.Unsaved;
+      this.project.emit("stage-commit");
     }
     if (Settings.showDebug) {
       toast(
@@ -319,6 +325,8 @@ class HistorymanagerMemoryEfficient extends HistoryManagerAbs {
       this.currentIndex++;
       this.project.stage = this.get(this.currentIndex);
       this.project.stageManager.updateReferences();
+      this.project.projectState = ProjectState.Unsaved;
+      this.project.emit("stage-commit");
     }
     if (Settings.showDebug) {
       toast(
@@ -417,7 +425,10 @@ export class HistoryManager extends HistoryManagerAbs {
    * 记录一步骤
    */
   public recordStep(): void {
-    this.currentManager.recordStep();
+    const collaboration = (this.project as unknown as { collaboration?: { isActive?: boolean } }).collaboration;
+    if (!collaboration?.isActive) {
+      this.currentManager.recordStep();
+    }
     this.project.emit("stage-commit");
   }
 

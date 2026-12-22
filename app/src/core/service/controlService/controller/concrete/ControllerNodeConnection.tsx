@@ -107,6 +107,9 @@ export class ControllerNodeConnectionClass extends ControllerClass {
    * @param pressWorldLocation
    */
   public createConnectPointWhenConnect() {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const pressWorldLocation = this.project.renderer.transformView2World(MouseLocation.vector().clone());
     // 如果是左键，则检查是否在连接的过程中按下
     if (!this.isConnecting()) {
@@ -135,6 +138,9 @@ export class ControllerNodeConnectionClass extends ControllerClass {
 
   public mousedown: (event: MouseEvent) => void = (event) => {
     if (!(event.button === 2 || event.button === 0)) {
+      return;
+    }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
       return;
     }
     if (event.button === 0 && Settings.mouseLeftMode === "connectAndCut") {
@@ -332,6 +338,11 @@ export class ControllerNodeConnectionClass extends ControllerClass {
 
   public mouseup: (event: MouseEvent) => void = (event) => {
     if (!(event.button === 2 || event.button === 0)) {
+      return;
+    }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      this.clear();
+      this.project.controller.setCursorName(CursorNameEnum.Default);
       return;
     }
     if (!this.isConnecting()) {

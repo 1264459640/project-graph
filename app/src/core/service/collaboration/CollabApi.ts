@@ -1,11 +1,27 @@
 import { fetch } from "@tauri-apps/plugin-http";
-import type { CreateRoomResponse, JoinRoomResponse } from "./CollabProtocol";
+import type {
+  ChatMessage,
+  CreateRoomPayload,
+  CreateRoomResponse,
+  EditPolicy,
+  EditRequest,
+  JoinRole,
+  JoinRoomParams,
+  JoinRoomResponse,
+  RoomDetails,
+  RoomSettingsInput,
+  RoomSummary,
+  UploadProgressSnapshot,
+  ConflictDecision,
+  ReconcilePayload,
+  ReconcileResponse,
+  ResolveConflictsResponse,
+} from "./CollabProtocol";
 import { resolveCollabHttpBase } from "./CollabTransport";
-import type { StageMapDoc } from "./stageMap";
 
 async function collabFetch(path: string, token: string, init?: RequestInit) {
   const base = resolveCollabHttpBase();
-  if (!base) throw new Error("协作服务地址未配置（LR_COLLAB_BASE_URL / LR_API_BASE_URL）");
+  if (!base) throw new Error("协作服务地址未配置，请在「设置 → 账户」中配置服务器地址");
   const response = await fetch(`${base}${path}`, {
     ...init,
     headers: {
@@ -15,8 +31,7 @@ async function collabFetch(path: string, token: string, init?: RequestInit) {
     },
   });
   const text = await response.text();
-  // eslint-disable-next-line no-useless-assignment
-  let body: unknown = null;
+  let body: unknown;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {
@@ -31,23 +46,116 @@ async function collabFetch(path: string, token: string, init?: RequestInit) {
 
 export async function createCollabRoom(
   token: string,
-  payload: {
-    stage: StageMapDoc;
-    tags: string[];
-    references: { sections: Record<string, string[]>; files: string[] };
-  },
+  payload: CreateRoomPayload,
+  options?: { progressId?: string },
 ): Promise<CreateRoomResponse> {
   return (await collabFetch("/api/collab/rooms", token, {
     method: "POST",
     body: JSON.stringify(payload),
+    headers: options?.progressId ? { "X-Upload-Progress-Id": options.progressId } : undefined,
   })) as CreateRoomResponse;
 }
 
-export async function joinCollabRoom(token: string, inviteCode: string): Promise<JoinRoomResponse> {
+export async function getCollabUploadProgress(token: string, uploadId: string): Promise<UploadProgressSnapshot | null> {
+  const body = (await collabFetch(`/api/collab/upload-progress/${encodeURIComponent(uploadId)}`, token)) as {
+    progress?: UploadProgressSnapshot | null;
+  };
+  return body.progress ?? null;
+}
+
+export async function joinCollabRoom(token: string, params: JoinRoomParams | string): Promise<JoinRoomResponse> {
+  const body: JoinRoomParams = typeof params === "string" ? { roomCode: params } : params;
   return (await collabFetch("/api/collab/rooms/join", token, {
     method: "POST",
-    body: JSON.stringify({ inviteCode }),
+    body: JSON.stringify(body),
   })) as JoinRoomResponse;
+}
+
+export async function listCollabRooms(token: string, scope: "public" | "joined" | "mine"): Promise<RoomSummary[]> {
+  const body = (await collabFetch(`/api/collab/rooms?scope=${scope}`, token)) as { rooms?: RoomSummary[] };
+  return body.rooms ?? [];
+}
+
+export async function getCollabRoom(token: string, roomId: string): Promise<RoomDetails & { you: { role: string } }> {
+  return (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}`, token)) as RoomDetails & {
+    you: { role: string };
+  };
+}
+
+export async function updateCollabRoom(token: string, roomId: string, patch: RoomSettingsInput): Promise<RoomDetails> {
+  return (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  })) as RoomDetails;
+}
+
+export async function reconcileCollabRoom(
+  token: string,
+  roomId: string,
+  payload: ReconcilePayload,
+): Promise<ReconcileResponse> {
+  return (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}/reconcile`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })) as ReconcileResponse;
+}
+
+export async function resolveCollabConflicts(
+  token: string,
+  roomId: string,
+  payload: {
+    expectedVersion: number;
+    decisions: ConflictDecision[];
+    sessionId?: string | null;
+    opId?: string;
+  },
+): Promise<ResolveConflictsResponse> {
+  return (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}/conflicts/resolve`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })) as ResolveConflictsResponse;
+}
+
+export async function createCollabEditRequest(token: string, roomId: string, message: string): Promise<EditRequest> {
+  const body = (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}/edit-requests`, token, {
+    method: "POST",
+    body: JSON.stringify({ message }),
+  })) as { request: EditRequest };
+  return body.request;
+}
+
+export async function resolveCollabEditRequest(
+  token: string,
+  roomId: string,
+  requestId: string,
+  approve: boolean,
+): Promise<{ request: EditRequest; member?: { userId: string; role: string } }> {
+  return (await collabFetch(
+    `/api/collab/rooms/${encodeURIComponent(roomId)}/edit-requests/${encodeURIComponent(requestId)}/resolve`,
+    token,
+    { method: "POST", body: JSON.stringify({ approve }) },
+  )) as { request: EditRequest; member?: { userId: string; role: string } };
+}
+
+export async function setCollabMemberRole(
+  token: string,
+  roomId: string,
+  userId: string,
+  role: "editor" | "viewer",
+): Promise<{ userId: string; role: "editor" | "viewer" }> {
+  const body = (await collabFetch(
+    `/api/collab/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`,
+    token,
+    { method: "PATCH", body: JSON.stringify({ role }) },
+  )) as { member: { userId: string; role: "editor" | "viewer" } };
+  return body.member;
+}
+
+export async function listCollabChat(token: string, roomId: string): Promise<ChatMessage[]> {
+  const body = (await collabFetch(`/api/collab/rooms/${encodeURIComponent(roomId)}/chat`, token)) as {
+    messages?: ChatMessage[];
+  };
+  return body.messages ?? [];
 }
 
 function attachmentPath(roomId: string, attachmentId: string) {
@@ -90,3 +198,6 @@ export async function listCollabAttachments(
   };
   return body.attachments ?? [];
 }
+
+export type { RoomSettingsInput };
+export type { EditPolicy, JoinRole, RoomSummary, RoomDetails, EditRequest, ChatMessage };

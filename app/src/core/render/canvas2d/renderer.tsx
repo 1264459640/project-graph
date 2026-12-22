@@ -102,6 +102,8 @@ export class Renderer {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   private renderViewElements(_viewRectangle: Rectangle) {
+    this.renderRemoteMovePreviews();
+    this.renderRemoteViewports();
     this.renderRemoteCursors();
     this.project.keyBindHintEngine.update();
     this.project.keyBindHintEngine.render();
@@ -110,15 +112,106 @@ export class Renderer {
     this.renderDebugDetails();
   }
 
+  private renderRemoteMovePreviews() {
+    if (!this.project.collaboration.isActive) return;
+    const previews = this.project.collaboration.getRemoteMovePreviews();
+    if (previews.length === 0) return;
+    const ctx = this.project.canvas.ctx;
+    for (const preview of previews) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      for (const item of preview.items) {
+        minX = Math.min(minX, item.x);
+        minY = Math.min(minY, item.y);
+        this.drawWorldRect(
+          new Rectangle(new Vector(item.x, item.y), new Vector(item.width, item.height)),
+          preview.color,
+          true,
+          0.12,
+        );
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) continue;
+      const labelView = this.transformWorld2View(new Vector(minX, minY));
+      if (labelView.x < -200 || labelView.y < 20 || labelView.x > this.w + 200 || labelView.y > this.h + 40) continue;
+      const label = i18next.t("collaboration.moving", {
+        ns: "renderer",
+        name: preview.name,
+        defaultValue: `${preview.name} 正在移动`,
+      });
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const width = ctx.measureText(label).width + 12;
+      ctx.fillStyle = preview.color;
+      ctx.fillRect(labelView.x, labelView.y - 20, width, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, labelView.x + 6, labelView.y - 11);
+      ctx.restore();
+    }
+  }
+
+  private renderRemoteViewports() {
+    if (!this.project.collaboration.isActive) return;
+    const viewports = this.project.collaboration.getRemoteViewports();
+    if (viewports.length === 0) return;
+    const ctx = this.project.canvas.ctx;
+    const margin = 80;
+    for (const viewport of viewports) {
+      const scale = Math.max(viewport.scale > 0 ? viewport.scale : 1, 0.0001);
+      const sourceWidth = viewport.width && viewport.width > 0 ? viewport.width : this.w;
+      const sourceHeight = viewport.height && viewport.height > 0 ? viewport.height : this.h;
+      const halfW = Math.min(sourceWidth / 2 / scale, 10_000_000);
+      const halfH = Math.min(sourceHeight / 2 / scale, 10_000_000);
+      const topLeft = this.transformWorld2View(new Vector(viewport.x - halfW, viewport.y - halfH));
+      const bottomRight = this.transformWorld2View(new Vector(viewport.x + halfW, viewport.y + halfH));
+      const rawX = Math.min(topLeft.x, bottomRight.x);
+      const rawY = Math.min(topLeft.y, bottomRight.y);
+      const rawWidth = Math.abs(bottomRight.x - topLeft.x);
+      const rawHeight = Math.abs(bottomRight.y - topLeft.y);
+      if (![rawX, rawY, rawWidth, rawHeight].every(Number.isFinite)) continue;
+      if (rawX > this.w + margin || rawY > this.h + margin || rawX + rawWidth < -margin || rawY + rawHeight < -margin) {
+        continue;
+      }
+      const x = Math.max(-margin, rawX);
+      const y = Math.max(-margin, rawY);
+      const right = Math.min(this.w + margin, rawX + rawWidth);
+      const bottom = Math.min(this.h + margin, rawY + rawHeight);
+      const width = Math.max(0, right - x);
+      const height = Math.max(0, bottom - y);
+      const label = `${viewport.name} 的视角`;
+      ctx.save();
+      ctx.strokeStyle = viewport.color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.strokeRect(x, y, width, height);
+      ctx.setLineDash([]);
+      if (x >= -40 && y >= 22 && x <= this.w && y <= this.h) {
+        ctx.font = "12px sans-serif";
+        ctx.textBaseline = "middle";
+        const textWidth = ctx.measureText(label).width + 12;
+        ctx.fillStyle = viewport.color;
+        ctx.fillRect(x, y - 22, textWidth, 20);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(label, x + 6, y - 12);
+      }
+      ctx.restore();
+    }
+  }
+
   private renderRemoteCursors() {
+    if (!this.project.collaboration.isActive) return;
+    const cursors = this.project.collaboration.getRemoteCursors();
+    const cursorChats = this.project.collaboration.getRemoteCursorChats();
+    if (cursors.length === 0 && cursorChats.length === 0) return;
     const presences = new Map(
       this.project.collaboration.currentPresences.map((presence) => [presence.sessionId, presence]),
     );
     const ctx = this.project.canvas.ctx;
-    for (const cursor of this.project.collaboration.getRemoteCursors()) {
+    for (const cursor of cursors) {
       const presence = presences.get(cursor.sessionId);
       if (!presence) continue;
       const location = this.transformWorld2View(new Vector(cursor.x, cursor.y));
+      if (location.x < -80 || location.y < -80 || location.x > this.w + 80 || location.y > this.h + 80) continue;
       const label = presence.name || presence.email;
       ctx.save();
       ctx.translate(location.x, location.y);
@@ -144,10 +237,11 @@ export class Renderer {
       ctx.fillText(label, 19, 28);
       ctx.restore();
     }
-    for (const chat of this.project.collaboration.getRemoteCursorChats()) {
+    for (const chat of cursorChats) {
       const presence = presences.get(chat.sessionId);
       if (!presence) continue;
       const location = this.transformWorld2View(new Vector(chat.x, chat.y));
+      if (location.x < -260 || location.y < -80 || location.x > this.w + 80 || location.y > this.h + 80) continue;
       ctx.save();
       ctx.font = "12px sans-serif";
       ctx.textBaseline = "middle";
@@ -172,8 +266,188 @@ export class Renderer {
     this.renderConnectingLine();
     this.renderKeyboardOnly();
     this.rendererLayerMovingLine();
+    this.renderCollabOverlays();
     this.project.searchContentHighlightRenderer.render(this.frameIndex, viewRectangle);
     // renderViewRectangle(viewRectangle);
+  }
+
+  private drawWorldRect(rect: Rectangle, color: string, dashed: boolean, fillAlpha = 0) {
+    const ctx = this.project.canvas.ctx;
+    const topLeft = this.transformWorld2View(rect.location);
+    const bottomRight = this.transformWorld2View(
+      new Vector(rect.location.x + rect.size.x, rect.location.y + rect.size.y),
+    );
+    const rawX = Math.min(topLeft.x, bottomRight.x);
+    const rawY = Math.min(topLeft.y, bottomRight.y);
+    const rawWidth = Math.abs(bottomRight.x - topLeft.x);
+    const rawHeight = Math.abs(bottomRight.y - topLeft.y);
+    if (![rawX, rawY, rawWidth, rawHeight].every(Number.isFinite)) return;
+    if (rawX > this.w || rawY > this.h || rawX + rawWidth < 0 || rawY + rawHeight < 0) return;
+    const x = Math.max(0, rawX);
+    const y = Math.max(0, rawY);
+    const width = Math.max(0, Math.min(this.w, rawX + rawWidth) - x);
+    const height = Math.max(0, Math.min(this.h, rawY + rawHeight) - y);
+    if (width <= 0 || height <= 0) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    if (dashed) ctx.setLineDash([7, 5]);
+    if (fillAlpha > 0) {
+      ctx.globalAlpha = fillAlpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, width, height);
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeRect(x, y, width, height);
+    ctx.restore();
+  }
+
+  private renderCollabOverlays() {
+    if (!this.project.collaboration.isActive) return;
+    const locks = this.project.collaboration
+      .getLocks()
+      .filter((lock) => lock.sessionId !== this.project.collaboration.currentSessionId);
+    const conflicts = this.project.collaboration.getConflicts();
+    const conflictEntityIds = new Set(
+      conflicts.map((conflict) => conflict.entityId).filter((id): id is string => Boolean(id)),
+    );
+    if (locks.length === 0 && conflictEntityIds.size === 0) {
+      this.project.collaboration.setConflictBadgeRects([]);
+      return;
+    }
+    const neededUuids = new Set<string>();
+    for (const lock of locks) neededUuids.add(lock.objectId);
+    for (const id of conflictEntityIds) neededUuids.add(id);
+    const byUuid = new Map(
+      this.project.stageManager
+        .getStageObjects()
+        .filter((object) => neededUuids.has(String(object.uuid)))
+        .map((object) => [String(object.uuid), object]),
+    );
+    const ctx = this.project.canvas.ctx;
+    const badgeRects: { key: string; x: number; y: number; width: number; height: number }[] = [];
+    const viewMode = this.project.collaboration.getConflictViewMode();
+    let lockLabelsDrawn = 0;
+
+    for (const lock of locks) {
+      const object = byUuid.get(lock.objectId);
+      if (!object) continue;
+      const rect = object.collisionBox.getRectangle();
+      this.drawWorldRect(rect, lock.color || "#f59e0b", true, 0.08);
+      if (lockLabelsDrawn >= 24) continue;
+      const label = `${lock.name || "协作者"} 正在编辑`;
+      const view = this.transformWorld2View(new Vector(rect.location.x, rect.location.y));
+      if (view.x < -200 || view.y < 20 || view.x > this.w + 200 || view.y > this.h + 40) continue;
+      lockLabelsDrawn++;
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const width = ctx.measureText(label).width + 12;
+      ctx.fillStyle = lock.color || "#f59e0b";
+      ctx.fillRect(view.x, view.y - 20, width, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, view.x + 6, view.y - 11);
+      ctx.restore();
+    }
+
+    const byEntity = new Map<string, typeof conflicts>();
+    for (const conflict of conflicts) {
+      if (!conflict.entityId) continue;
+      const list = byEntity.get(conflict.entityId) ?? [];
+      list.push(conflict);
+      byEntity.set(conflict.entityId, list);
+    }
+
+    for (const [entityId, list] of byEntity) {
+      const object = byUuid.get(entityId);
+      if (!object) continue;
+      const localRect = object.collisionBox.getRectangle();
+      let centerX = localRect.location.x + localRect.size.x / 2;
+      let centerY = localRect.location.y + localRect.size.y / 2;
+      let width = localRect.size.x;
+      let height = localRect.size.y;
+      const parsePoint = (value: unknown): { x?: number; y?: number } => {
+        if (Array.isArray(value)) {
+          return {
+            x: typeof value[0] === "number" ? value[0] : undefined,
+            y: typeof value[1] === "number" ? value[1] : undefined,
+          };
+        }
+        if (value && typeof value === "object") {
+          const record = value as { x?: unknown; y?: unknown };
+          return {
+            x: typeof record.x === "number" ? record.x : undefined,
+            y: typeof record.y === "number" ? record.y : undefined,
+          };
+        }
+        return {};
+      };
+      for (const conflict of list) {
+        const path = conflict.path;
+        if (path.endsWith("/location")) {
+          const point = parsePoint(conflict.serverValue);
+          if (point.x !== undefined) centerX = point.x;
+          if (point.y !== undefined) centerY = point.y;
+        } else if (path.endsWith("/location/x") && typeof conflict.serverValue === "number") {
+          centerX = conflict.serverValue;
+        } else if (path.endsWith("/location/y") && typeof conflict.serverValue === "number") {
+          centerY = conflict.serverValue;
+        } else if (path.endsWith("/size")) {
+          const size = parsePoint(conflict.serverValue);
+          if (size.x !== undefined) width = size.x;
+          if (size.y !== undefined) height = size.y;
+        } else if (path.endsWith("/size/x") && typeof conflict.serverValue === "number") {
+          width = conflict.serverValue;
+        } else if (path.endsWith("/size/y") && typeof conflict.serverValue === "number") {
+          height = conflict.serverValue;
+        }
+      }
+      const serverRect = new Rectangle(
+        new Vector(centerX - width / 2, centerY - height / 2),
+        new Vector(width, height),
+      );
+      if (viewMode !== "server") this.drawWorldRect(localRect, "#3b82f6", true, viewMode === "local" ? 0.08 : 0.05);
+      if (viewMode !== "local")
+        this.drawWorldRect(serverRect, "#f59e0b", viewMode === "overlay", viewMode === "server" ? 0.14 : 0.05);
+      if (viewMode === "overlay") {
+        const localCenter = new Vector(
+          localRect.location.x + localRect.size.x / 2,
+          localRect.location.y + localRect.size.y / 2,
+        );
+        const localView = this.transformWorld2View(localCenter);
+        const serverView = this.transformWorld2View(new Vector(centerX, centerY));
+        ctx.save();
+        ctx.strokeStyle = "#ef4444";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(localView.x, localView.y);
+        ctx.lineTo(serverView.x, serverView.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+      const badgeLabel =
+        viewMode === "local"
+          ? `本地 ${list.length}`
+          : viewMode === "server"
+            ? `服务器 ${list.length}`
+            : `冲突 ${list.length}`;
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const badgeWidth = ctx.measureText(badgeLabel).width + 12;
+      const badgeWorldLocation =
+        viewMode === "server"
+          ? new Vector(serverRect.location.x, serverRect.location.y)
+          : new Vector(localRect.location.x, localRect.location.y);
+      const badgeView = this.transformWorld2View(badgeWorldLocation);
+      ctx.fillStyle = viewMode === "server" ? "#d97706" : viewMode === "local" ? "#2563eb" : "#ef4444";
+      ctx.fillRect(badgeView.x, badgeView.y, badgeWidth, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(badgeLabel, badgeView.x + 6, badgeView.y + 9);
+      ctx.restore();
+      badgeRects.push({ key: list[0].key, x: badgeView.x, y: badgeView.y, width: badgeWidth, height: 18 });
+    }
+    this.project.collaboration.setConflictBadgeRects(badgeRects);
   }
 
   // 渲染一切实体相关的要素

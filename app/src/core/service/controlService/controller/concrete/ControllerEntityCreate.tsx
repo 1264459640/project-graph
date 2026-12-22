@@ -26,6 +26,9 @@ export class ControllerEntityCreateClass extends ControllerClass {
     }
 
     this.project.rectangleSelect.shutDown();
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
 
     const pressLocation = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));
     const clickedEntity = this.project.stageManager.findEntityByLocation(pressLocation);
@@ -53,6 +56,9 @@ export class ControllerEntityCreateClass extends ControllerClass {
   };
 
   createConnectPoint(pressLocation: Vector, addToSections: Section[]) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.nodeAdder.addConnectPoint(pressLocation, addToSections);
   }
 }

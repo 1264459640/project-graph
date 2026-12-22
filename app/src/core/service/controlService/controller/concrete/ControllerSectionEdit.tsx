@@ -24,6 +24,9 @@ export class ControllerSectionEditClass extends ControllerClass {
       return;
     }
     const worldLocation = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const clickedEntity = this.project.stageManager.findEntityByLocation(worldLocation);
     if (clickedEntity instanceof Section && this.project.sectionMethods.isSectionBigTitleActive(clickedEntity)) {
       this.editSectionTitle(clickedEntity);
@@ -48,6 +51,9 @@ export class ControllerSectionEditClass extends ControllerClass {
     if (event.key === "Enter") {
       const selectedSections = this.project.stageManager.getSections().filter((section) => section.isSelected);
       if (selectedSections.length === 0) {
+        return;
+      }
+      if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
         return;
       }
       // 检查是否有选中的section被锁定（包括祖先section的锁定状态）

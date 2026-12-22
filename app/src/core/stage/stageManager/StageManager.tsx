@@ -161,6 +161,9 @@ export class StageManager {
     return this.project.stage.filter((node) => node instanceof Entity).length === 0;
   }
   delete(stageObject: StageObject) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.stage.splice(this.project.stage.indexOf(stageObject), 1);
   }
 
@@ -181,6 +184,9 @@ export class StageManager {
   }
 
   add(stageObject: StageObject, skipUpdateReferences = false) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.stage.push(stageObject);
     if (!skipUpdateReferences) {
       this.updateReferences();
@@ -520,6 +526,17 @@ export class StageManager {
     return null;
   }
 
+  findBackgroundImageByLocation(location: Vector): ImageNode | null {
+    const images = this.getImageNodes();
+    for (let i = images.length - 1; i >= 0; i--) {
+      const node = images[i];
+      if (node.isBackground && node.collisionBox.isContainsPoint(location)) {
+        return node;
+      }
+    }
+    return null;
+  }
+
   findConnectableEntityByLocation(location: Vector): ConnectableEntity | null {
     return this.findEntityInHierarchyByLocation(
       this.topLevelEntities,
@@ -645,6 +662,9 @@ export class StageManager {
       (so) => so.isSelected && so instanceof Entity && !(so instanceof ImageNode && (so as ImageNode).isBackground),
     ) as Entity[];
   }
+  getSelectedImageNodes(): ImageNode[] {
+    return this.getImageNodes().filter((node) => node.isSelected);
+  }
   getSelectedAssociations(): Association[] {
     return this.project.stage.filter((so) => so.isSelected && so instanceof Association) as Association[];
   }
@@ -653,6 +673,9 @@ export class StageManager {
     result.push(...this.getSelectedEntities());
     result.push(...this.getSelectedAssociations());
     return result;
+  }
+  getSelectedStageObjectsRaw(): StageObject[] {
+    return this.project.stage.filter((so) => so.isSelected);
   }
 
   /**
@@ -712,6 +735,9 @@ export class StageManager {
       // 此处return 性能优化60ms
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     this.project.deleteManager.deleteEntities(deleteNodes);
     this.project.historyManager.recordStep();
   }
@@ -720,15 +746,26 @@ export class StageManager {
    * 外部的交互层的delete键可以直接调用这个函数
    */
   deleteSelectedStageObjects() {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const selectedEntities = this.getEntities().filter((node) => node.isSelected);
 
     // 检查选中的实体是否在锁定的 section 内，或者实体本身是否是锁定的 section，或者是背景图片
     const filteredEntities = selectedEntities.filter((entity) => {
       return (
         !this.project.sectionMethods.isObjectBeLockedBySection(entity) &&
-        !(entity instanceof ImageNode && entity.isBackground)
+        !(entity instanceof ImageNode && entity.isBackground) &&
+        (this.project.collaboration?.getLockForObject(String(entity.uuid)) ?? null) === null
       );
     });
+    const lockedEntity = selectedEntities.find(
+      (entity) => (this.project.collaboration?.getLockForObject(String(entity.uuid)) ?? null) !== null,
+    );
+    if (lockedEntity) {
+      const lock = this.project.collaboration?.getLockForObject(String(lockedEntity.uuid));
+      if (lock) toast.message(`${lock.name || lock.userId} 正在编辑所选元素，无法删除`);
+    }
 
     for (const entity of filteredEntities) {
       if (entity instanceof PenStroke) {
@@ -763,6 +800,9 @@ export class StageManager {
         if (this.project.sectionMethods.isObjectBeLockedBySection(association)) {
           continue; // 连接了锁定 section 内物体的连线不参与删除
         }
+        if ((this.project.collaboration?.getLockForObject(String(association.uuid)) ?? null) !== null) {
+          continue;
+        }
 
         this.deleteAssociation(association);
         if (association instanceof Edge) {
@@ -772,6 +812,9 @@ export class StageManager {
     }
   }
   deleteAssociation(deleteAssociation: Association): boolean {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return false;
+    }
     if (deleteAssociation instanceof Edge) {
       return this.deleteEdge(deleteAssociation);
     } else if (deleteAssociation instanceof MultiTargetUndirectedEdge) {
@@ -784,6 +827,9 @@ export class StageManager {
   }
 
   deleteEdge(deleteEdge: Edge): boolean {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return false;
+    }
     const res = this.project.deleteManager.deleteEdge(deleteEdge);
     this.project.historyManager.recordStep();
     return res;
@@ -798,6 +844,9 @@ export class StageManager {
     `;
 
   connectEntity(fromNode: ConnectableEntity, toNode: ConnectableEntity, isCrEdge: boolean = false) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return false;
+    }
     if (fromNode === toNode && !Settings.allowAddCycleEdge) {
       toast.warning(
         <div>
@@ -832,6 +881,9 @@ export class StageManager {
     isArcEdge: boolean = false,
   ) {
     if (fromNodes.length === 0) {
+      return false;
+    }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
       return false;
     }
     for (const fromNode of fromNodes) {

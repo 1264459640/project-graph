@@ -74,6 +74,8 @@ export class Canvas {
       (event) => {
         if (!shouldRedirectKeyboardEvent()) {
           this.project.controller.pressingKeySet.clear();
+          this.project.camera.isStartZoomIn = false;
+          this.project.camera.isStartZoomOut = false;
           return;
         }
         if (project.isRunning) {
@@ -95,6 +97,19 @@ export class Canvas {
       "blur",
       () => {
         this.project.controller.pressingKeySet.clear();
+        this.project.camera.isStartZoomIn = false;
+        this.project.camera.isStartZoomOut = false;
+      },
+      { signal },
+    );
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.visibilityState === "hidden") {
+          this.project.controller.pressingKeySet.clear();
+          this.project.camera.isStartZoomIn = false;
+          this.project.camera.isStartZoomOut = false;
+        }
       },
       { signal },
     );
