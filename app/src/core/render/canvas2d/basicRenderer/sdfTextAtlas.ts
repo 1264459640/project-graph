@@ -189,7 +189,9 @@ export class SdfTextAtlasRenderer {
       return false;
     }
 
-    this.isWebGL2 = Boolean(gl2 && typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext);
+    this.isWebGL2 = Boolean(
+      gl2 && typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext,
+    );
     if (!this.isWebGL2) {
       gl.getExtension("OES_standard_derivatives");
     }
