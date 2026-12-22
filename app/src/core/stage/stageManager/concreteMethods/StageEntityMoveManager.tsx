@@ -39,7 +39,7 @@ export class EntityMoveManager {
     } finally {
       this.previewBatch = null;
       if (batch.size > 0) {
-        this.project.collaboration.broadcastMovePreview([...batch.values()]);
+        this.project.collaboration?.broadcastMovePreview([...batch.values()]);
       }
     }
   }
@@ -121,7 +121,7 @@ export class EntityMoveManager {
    */
   private canMoveEntity(entity: Entity): boolean {
     if (entity.nearestLockedAncestorSection !== null) return false;
-    return this.project.collaboration.getLockForObject(String(entity.uuid)) === null;
+    return (this.project.collaboration?.getLockForObject(String(entity.uuid)) ?? null) === null;
   }
 
   /**
