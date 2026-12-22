@@ -19,6 +19,7 @@ import {
   uploadCollabAttachment,
 } from "./CollabApi";
 import { CollabCheckpointStore } from "./CollabCheckpointStore";
+import { chunkCollabObjectIds } from "./CollabLimits";
 import { resolveCollabHttpBase } from "./CollabTransport";
 import type {
   ChatMessage,
@@ -32,6 +33,7 @@ import type {
   MergeConflict,
   RoomSettingsInput,
   RoomSummary,
+  ServerCapabilities,
   ServerToClientMessage,
 } from "./CollabProtocol";
 import { CollabTransport, deriveCollabHttpBase, setActiveCollabHttpBase } from "./CollabTransport";
@@ -149,6 +151,9 @@ export class CollaborationService implements Service {
   private lastLockedSelection: string[] = [];
   private lockRequestSeq = 0;
   private pendingLockRequests = new Map<string, string[]>();
+  private serverCapabilities: Required<ServerCapabilities> = { locks: false, reconcile: false };
+  private readonly recentErrorToasts = new Map<string, number>();
+  private pendingRemoteOps: Array<Extract<ServerToClientMessage, { type: "op" }>> = [];
   private baseTags: string[] = [];
   private baseReferences: Project["references"] = { sections: {}, files: [] };
   private reconciling = false;
@@ -464,6 +469,9 @@ export class CollaborationService implements Service {
     this.locks = [];
     this.lastLockedSelection = [];
     this.pendingLockRequests.clear();
+    this.serverCapabilities = { locks: false, reconcile: false };
+    this.recentErrorToasts.clear();
+    this.pendingRemoteOps = [];
     this.stopLockRenewal();
   }
 
@@ -765,6 +773,7 @@ export class CollaborationService implements Service {
       password: joinParams.password || undefined,
     };
     const joined = await joinCollabRoom(session.token, cleaned);
+    this.applyStageMap(joined.stage, joined.tags, joined.references);
     this.resetRoomRuntimeState();
     this.roomId = joined.roomId;
     this.inviteCode = joined.inviteCode;
@@ -793,7 +802,6 @@ export class CollaborationService implements Service {
     this.chats = [];
     this.baseTags = [...joined.tags];
     this.baseReferences = structuredClone(joined.references);
-    this.applyStageMap(joined.stage, joined.tags, joined.references);
     await this.bindRoomMetadata(joined.roomId, joined.roomCode);
     this.persistCheckpoint();
     const attachments = await listCollabAttachments(session.token, joined.roomId);
@@ -820,6 +828,10 @@ export class CollaborationService implements Service {
             return;
           }
           if (msg.type === "joined" && !settled) {
+            this.serverCapabilities = {
+              locks: msg.capabilities?.locks === true,
+              reconcile: msg.capabilities?.reconcile === true,
+            };
             if (!this.reconciling) {
               if (this.version > 0 && this.version !== msg.version) {
                 this.handleServerMerge(msg.stage, msg.version);
@@ -888,6 +900,8 @@ export class CollaborationService implements Service {
         if ((msg.granted ?? []).length === 0 && denied.length > 0) {
           const holder = denied[0].holder;
           toast.message(`${holder.name || holder.userId} 正在编辑所选元素`);
+          const deniedIds = new Set(denied.map((item) => item.objectId));
+          this.lastLockedSelection = this.lastLockedSelection.filter((id) => !deniedIds.has(id));
           this.locks = [
             ...this.locks.filter(
               (lock) =>
@@ -1007,9 +1021,16 @@ export class CollaborationService implements Service {
         this.room = msg.room;
         this.emitState();
         break;
-      case "error":
-        toast.error(`协作错误：${msg.message}`);
+      case "error": {
+        const key = msg.code ? `${msg.code}:${msg.message}` : msg.message;
+        const now = Date.now();
+        const last = this.recentErrorToasts.get(key) ?? 0;
+        if (now - last < 3000) break;
+        this.recentErrorToasts.set(key, now);
+        if (this.recentErrorToasts.size > 100) this.recentErrorToasts.clear();
+        toast.error(`协作错误：${msg.message}`, { id: `collab-error:${key}` });
         break;
+      }
       default:
         break;
     }
@@ -1039,13 +1060,15 @@ export class CollaborationService implements Service {
 
   inviteToView(targetSessionId?: string) {
     if (!this.transport.connected) return;
+    const target = targetSessionId?.trim() || null;
+    if (target && target.length > 128) return;
     this.pushViewportNow();
-    this.transport.send({ type: "view_invite", targetSessionId: targetSessionId ?? null });
+    this.transport.send({ type: "view_invite", targetSessionId: target });
     toast.success("已发送视角邀请");
   }
 
   sendChat(text: string) {
-    const cleaned = text.trim();
+    const cleaned = text.trim().slice(0, 2000);
     if (!cleaned || !this.transport.connected) return;
     this.transport.send({ type: "chat", text: cleaned });
   }
@@ -1132,11 +1155,11 @@ export class CollaborationService implements Service {
 
   private currentViewport() {
     const camera = this.project.camera;
-    return {
-      x: Math.round(camera.location.x * 100) / 100,
-      y: Math.round(camera.location.y * 100) / 100,
-      scale: Math.round(camera.currentScale * 10000) / 10000,
-    };
+    const x = Number.isFinite(camera.location.x) ? Math.round(camera.location.x * 100) / 100 : 0;
+    const y = Number.isFinite(camera.location.y) ? Math.round(camera.location.y * 100) / 100 : 0;
+    const rawScale = Number.isFinite(camera.currentScale) ? camera.currentScale : 1;
+    const scale = Math.min(100_000, Math.max(0.0001, Math.round(rawScale * 10000) / 10000));
+    return { x, y, scale };
   }
 
   private pushViewport() {
@@ -1173,6 +1196,10 @@ export class CollaborationService implements Service {
         this.version = msg.version;
         this.emitState();
       }
+      return;
+    }
+    if (this.reconciling) {
+      this.pendingRemoteOps.push(msg);
       return;
     }
     if (msg.version <= this.version) return;
@@ -1229,6 +1256,16 @@ export class CollaborationService implements Service {
       toast.error(`操作被拒绝：${msg.reason}`);
       return;
     }
+    if (!this.serverCapabilities.reconcile && msg.stage) {
+      this.ackMap = cloneStageMap(msg.stage);
+      this.version = msg.serverVersion;
+      this.dirty = false;
+      this.applyStageMap(msg.stage, msg.tags, msg.references);
+      this.setStatus("synced");
+      this.persistCheckpoint();
+      toast.message("与服务器状态冲突，已同步为最新版本");
+      return;
+    }
     this.dirty = true;
     this.setStatus("synced");
     void this.performReconcile();
@@ -1250,12 +1287,25 @@ export class CollaborationService implements Service {
         baseReferences: structuredClone(this.baseReferences),
         localReferences: structuredClone(this.project.references),
       });
-      this.ackMap = cloneStageMap(result.stage);
-      this.version = result.version;
+      let ackMap = cloneStageMap(result.stage);
+      let version = result.version;
+      const pendingOps = this.pendingRemoteOps.splice(0).sort((a, b) => a.version - b.version);
+      for (const op of pendingOps) {
+        if (op.version <= version) continue;
+        try {
+          ackMap = patchStageMap(ackMap, op.delta);
+          version = op.version;
+        } catch (error) {
+          console.error("[collab] replay pending op failed", op, error);
+          break;
+        }
+      }
+      this.ackMap = ackMap;
+      this.version = version;
       this.baseTags = [...result.tags];
       this.baseReferences = structuredClone(result.references);
       this.conflicts = result.conflicts;
-      const view = cloneStageMap(result.stage);
+      const view = cloneStageMap(ackMap);
       for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
       const props = this.viewCanvasProps();
       this.applyStageMap(view, props.tags, props.references, false);
@@ -1547,8 +1597,20 @@ export class CollaborationService implements Service {
     this.syncSelectionLocks();
   }
 
+  private sendLockChunks(type: "lock_acquire" | "lock_renew" | "lock_release", objectIds: string[]) {
+    for (const chunk of chunkCollabObjectIds(objectIds)) {
+      if (type === "lock_acquire") {
+        const requestId = `lock-${++this.lockRequestSeq}`;
+        this.pendingLockRequests.set(requestId, chunk);
+        this.transport.send({ type, objectIds: chunk, requestId });
+      } else {
+        this.transport.send({ type, objectIds: chunk });
+      }
+    }
+  }
+
   private syncSelectionLocks() {
-    if (!this.isActive || !this.transport.connected || !this.canEdit) {
+    if (!this.isActive || !this.transport.connected || !this.canEdit || !this.serverCapabilities.locks) {
       this.releaseSelectionLocks();
       return;
     }
@@ -1559,20 +1621,21 @@ export class CollaborationService implements Service {
     });
     const removed = this.lastLockedSelection.filter((id) => !free.includes(id));
     const added = free.filter((id) => !this.lastLockedSelection.includes(id));
-    if (removed.length > 0) this.transport.send({ type: "lock_release", objectIds: removed });
+    if (removed.length > 0) this.sendLockChunks("lock_release", removed);
     if (added.length > 0) {
-      const requestId = `lock-${++this.lockRequestSeq}`;
-      this.pendingLockRequests.set(requestId, added);
-      this.transport.send({ type: "lock_acquire", objectIds: added, requestId });
-    } else if (free.length > 0) {
-      this.transport.send({ type: "lock_renew", objectIds: free });
+      this.sendLockChunks("lock_acquire", added);
+    } else {
+      const owned = free.filter((id) =>
+        this.locks.some((item) => item.objectId === id && item.sessionId === this.sessionId),
+      );
+      if (owned.length > 0) this.sendLockChunks("lock_renew", owned);
     }
     this.lastLockedSelection = free;
   }
 
   private releaseSelectionLocks() {
-    if (this.lastLockedSelection.length > 0 && this.transport.connected) {
-      this.transport.send({ type: "lock_release", objectIds: [...this.lastLockedSelection] });
+    if (this.lastLockedSelection.length > 0 && this.transport.connected && this.serverCapabilities.locks) {
+      this.sendLockChunks("lock_release", [...this.lastLockedSelection]);
     }
     this.lastLockedSelection = [];
   }
@@ -1584,6 +1647,7 @@ export class CollaborationService implements Service {
     this.lastCursorSentAt = now;
     const viewLocation = this.project.canvas.clientToView(event.clientX, event.clientY);
     const worldLocation = this.project.renderer.transformView2World(viewLocation);
+    if (!Number.isFinite(worldLocation.x) || !Number.isFinite(worldLocation.y)) return;
     this.lastLocalCursor = { sessionId: this.sessionId ?? "", x: worldLocation.x, y: worldLocation.y };
     this.transport.send({ type: "cursor", x: worldLocation.x, y: worldLocation.y });
     if (this.cursorChatInput) {
@@ -1623,7 +1687,8 @@ export class CollaborationService implements Service {
   }
 
   private sendCursorChat(text: string, location: Pick<RemoteCursor, "x" | "y">) {
-    this.transport.send({ type: "cursor_chat", x: location.x, y: location.y, text });
+    if (!Number.isFinite(location.x) || !Number.isFinite(location.y)) return;
+    this.transport.send({ type: "cursor_chat", x: location.x, y: location.y, text: text.slice(0, 200) });
   }
 
   private resetCursorChatTimeout() {

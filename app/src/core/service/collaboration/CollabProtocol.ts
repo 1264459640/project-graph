@@ -96,6 +96,11 @@ export type ChatMessage = {
 
 export type Viewport = { x: number; y: number; scale: number };
 
+export type ServerCapabilities = {
+  locks?: boolean;
+  reconcile?: boolean;
+};
+
 export type ElementLock = {
   objectId: string;
   roomId: string;
@@ -217,6 +222,8 @@ export type ServerToClientMessage =
       editRequests?: EditRequest[];
       chatHistory?: ChatMessage[];
       locks?: ElementLock[];
+      protocolVersion?: number;
+      capabilities?: ServerCapabilities;
     }
   | { type: "op"; version: number; delta: unknown; from: string; opId: string }
   | {
@@ -244,7 +251,7 @@ export type ServerToClientMessage =
   /** @deprecated 兼容旧服务端，按 userId 处理 */
   | { type: "member"; event: "join" | "leave" | "role"; member: CollabMember }
   | { type: "attachment"; attachmentId: string; contentType: string }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; code?: string }
   | { type: "pong" }
   | { type: "auth_ok"; user: { id: string; email: string; name: string } };
 
