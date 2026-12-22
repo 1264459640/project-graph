@@ -10,13 +10,16 @@ vi.mock("@/core/OpenProjectRuntimeHost", () => ({
 vi.mock("@/components/ui/dialog", () => ({ Dialog: { buttons: vi.fn(async () => "retry") } }));
 vi.mock("i18next", () => ({
   default: {
-    t: vi.fn((key: string) => {
+    t: vi.fn((key: string, options?: { ns?: string }) => {
       const messages: Record<string, string> = {
-        "projectOwnership.notFound": "项目文件不存在。",
-        "projectOwnership.busy": "该项目正在被另一个 Project Graph 进程使用。",
-        "projectOwnership.loadFailed": "无法取得项目所有权。",
+        "projectOwnership:notFound": "项目文件不存在。",
+        "projectOwnership:busy": "该项目正在被另一个 Project Graph 进程使用。",
+        "projectOwnership:loadFailed": "无法取得项目所有权。",
+        "projectOwnership:releaseFailedTitle": "释放项目所有权失败",
+        "projectOwnership:releaseFailedMessage": "释放失败：{{error}}",
+        "projectOwnership:retry": "重试",
       };
-      return messages[key] ?? key;
+      return messages[`${options?.ns}:${key}`] ?? key;
     }),
   },
 }));

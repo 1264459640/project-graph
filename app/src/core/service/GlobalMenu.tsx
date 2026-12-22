@@ -181,7 +181,7 @@ function focusExistingTab(tab: Project | Extension) {
       .filter((candidate) => candidate instanceof Project && candidate !== tab)
       .forEach((candidate) => candidate.pause());
   }
-  toast.success(i18next.t("projectOwnership.alreadyOpen"));
+  toast.success(i18next.t("alreadyOpen", { ns: "projectOwnership" }));
 }
 
 export async function onOpenFile(uri?: URI, source: string = "unknown"): Promise<Project | undefined> {
@@ -280,8 +280,8 @@ export async function onOpenFile(uri?: URI, source: string = "unknown"): Promise
     tab = result.value;
   } catch (e) {
     if (e instanceof ProjectOwnershipError) {
-      await Dialog.buttons(i18next.t("projectOwnership.openFailedTitle"), e.message, [
-        { id: "ok", label: i18next.t("projectOwnership.ok") },
+      await Dialog.buttons(i18next.t("openFailedTitle", { ns: "projectOwnership" }), e.message, [
+        { id: "ok", label: i18next.t("ok", { ns: "projectOwnership" }) },
       ]);
       return undefined;
     }
