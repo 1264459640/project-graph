@@ -9,9 +9,9 @@ import { ConnectableEntity } from "@/core/stage/stageObject/abstract/Connectable
 import { LineEdge } from "@/core/stage/stageObject/association/LineEdge";
 import { Edge } from "@/core/stage/stageObject/association/Edge";
 import { ConnectPoint } from "@/core/stage/stageObject/entity/ConnectPoint";
-import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
 import { SvgUtils } from "@/core/render/svg/SvgUtils";
 import { EdgeRendererClass } from "@/core/render/canvas2d/entityRenderer/edge/EdgeRendererClass";
+import { getLineEdgeVisualGeometry } from "@/core/stage/stageObject/association/LineEdgeVisualGeometry";
 
 /**
  * 直线渲染器
@@ -108,17 +108,11 @@ export class StraightEdgeRenderer extends EdgeRendererClass {
       ? this.project.stageStyleManager.currentStyle.StageObjectBorder
       : edge.color;
 
-    let edgeWidth = 2;
-    if (edge.source instanceof TextNode) {
-      edgeWidth = edge.source.getBorderWidth();
-    }
     const straightBodyLine = edge.bodyLine;
-    const scaledWidth = edgeWidth * this.project.camera.currentScale;
-    const arrowType = edge.arrowType || "default";
-
-    // 对空心/实心三角形，线体终点缩进到三角形底边，避免线穿入三角形内部
-    const direction = straightBodyLine.end.subtract(straightBodyLine.start).normalize();
-    const lineEnd = this.getAdjustedLineEnd(straightBodyLine.end, direction, arrowType, edgeWidth);
+    const geometry = getLineEdgeVisualGeometry(edge, "straight");
+    const scaledWidth = geometry.width * this.project.camera.currentScale;
+    const direction = geometry.arrowDirection;
+    const lineEnd = geometry.segments[0].end;
 
     this.renderLine(
       this.project.renderer.transformWorld2View(straightBodyLine.start),
@@ -138,7 +132,7 @@ export class StraightEdgeRenderer extends EdgeRendererClass {
     }
     if (this.shouldRenderTargetArrow(edge)) {
       // 画箭头
-      this.renderArrowHead(edge, direction, straightBodyLine.end.clone(), 8 * edgeWidth);
+      this.renderArrowHead(edge, direction, geometry.arrowEnd, 8 * geometry.width, geometry.arrowStart);
     }
   }
 
@@ -186,11 +180,16 @@ export class StraightEdgeRenderer extends EdgeRendererClass {
     return <></>;
   }
 
-  private renderArrowHead(edge: LineEdge, direction: Vector, endPoint = edge.bodyLine.end.clone(), size = 15) {
+  private renderArrowHead(
+    edge: LineEdge,
+    direction: Vector,
+    endPoint = edge.bodyLine.end.clone(),
+    size = 15,
+    startPoint = edge.bodyLine.start.clone(),
+  ) {
     const edgeColor = edge.color.equals(Color.Transparent)
       ? this.project.stageStyleManager.currentStyle.StageObjectBorder
       : edge.color;
-    const startPoint = edge.bodyLine.start.clone();
     // edgeWidth = size / 8（size = 8 * edgeWidth）
     const edgeWidth = size / 8;
     this.project.edgeRenderer.renderArrowByType(
@@ -204,41 +203,17 @@ export class StraightEdgeRenderer extends EdgeRendererClass {
     );
   }
 
-  /**
-   * 对三角形箭头，将线体终点从节点边缘往回缩进到三角形底边，
-   * 避免线体穿入空心三角形内部。
-   * 缩进量 = triSize = size * 1.8，其中 size = 8 * edgeWidth（世界坐标）
-   */
-  private getAdjustedLineEnd(endPoint: Vector, direction: Vector, arrowType: string, edgeWidth: number): Vector {
-    if (arrowType === "hollow-triangle" || arrowType === "filled-triangle") {
-      const size = 8 * edgeWidth;
-      const triSize = size * 1.8;
-      return endPoint.subtract(direction.clone().multiply(triSize));
-    }
-    return endPoint;
-  }
-
   private shouldRenderTargetArrow(edge: LineEdge): boolean {
     return !(Settings.hideArrowWhenPointingToConnectPoint && edge.target instanceof ConnectPoint);
   }
 
   public renderShiftingState(edge: LineEdge): void {
+    const geometry = getLineEdgeVisualGeometry(edge, "straight");
     const shiftingMidPoint = edge.shiftingMidPoint;
-    // 从source.Center到shiftingMidPoint的线
-    const sourceRectangle = edge.source.collisionBox.getRectangle();
-    const targetRectangle = edge.target.collisionBox.getRectangle();
-    const startLine = new Line(
-      sourceRectangle.getInnerLocationByRateVector(edge.sourceRectangleRate),
-      shiftingMidPoint,
-    );
-    const endLine = new Line(shiftingMidPoint, targetRectangle.getInnerLocationByRateVector(edge.targetRectangleRate));
-    const startPoint = sourceRectangle.getLineIntersectionPoint(startLine);
-    const endPoint = targetRectangle.getLineIntersectionPoint(endLine);
-    const scaledWidth = 2 * this.project.camera.currentScale;
-
-    // 最后一段线体终点根据箭头类型缩进
-    const arrowDirection = edge.target.collisionBox.getRectangle().getCenter().subtract(shiftingMidPoint).normalize();
-    const adjustedEndPoint = this.getAdjustedLineEnd(endPoint, arrowDirection, edge.arrowType || "default", 2);
+    const startPoint = geometry.segments[0].start;
+    const endPoint = geometry.segments[1].end;
+    const scaledWidth = geometry.width * this.project.camera.currentScale;
+    const arrowDirection = geometry.arrowDirection;
 
     this.renderLine(
       this.project.renderer.transformWorld2View(startPoint),
@@ -248,7 +223,7 @@ export class StraightEdgeRenderer extends EdgeRendererClass {
     );
     this.renderLine(
       this.project.renderer.transformWorld2View(shiftingMidPoint),
-      this.project.renderer.transformWorld2View(adjustedEndPoint),
+      this.project.renderer.transformWorld2View(endPoint),
       edge,
       scaledWidth,
     );
@@ -266,7 +241,7 @@ export class StraightEdgeRenderer extends EdgeRendererClass {
       );
     }
     if (this.shouldRenderTargetArrow(edge)) {
-      this.renderArrowHead(edge, arrowDirection, endPoint);
+      this.renderArrowHead(edge, arrowDirection, geometry.arrowEnd);
     }
   }
 

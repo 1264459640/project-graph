@@ -16,6 +16,10 @@ import { ConnectPoint } from "@/core/stage/stageObject/entity/ConnectPoint";
 import { Section } from "@/core/stage/stageObject/entity/Section";
 import { ImageNode } from "@/core/stage/stageObject/entity/ImageNode";
 import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
+import {
+  getLineEdgeVisualGeometry,
+  type LineEdgeVisualGeometry,
+} from "@/core/stage/stageObject/association/LineEdgeVisualGeometry";
 
 /**
  * 贝塞尔曲线
@@ -91,121 +95,27 @@ export class SymmetryCurveEdgeRenderer extends EdgeRendererClass {
   }
 
   public renderNormalState(edge: LineEdge): void {
-    const start = edge.bodyLine.start;
-    const end = edge.bodyLine.end;
-
-    // 计算连线方向
-    const lineDirection = end.subtract(start).normalize();
-
-    let startDirection: Vector;
-    let endDirection: Vector;
-
-    if (edge.source instanceof ConnectPoint) {
-      const byRate = Edge.getNormalVectorByRate(edge.sourceRectangleRate);
-      if (byRate !== null) {
-        startDirection = byRate;
-      } else {
-        const center = edge.source.geometryCenter;
-        const radial = start.subtract(center);
-        startDirection = radial.magnitude() === 0 ? lineDirection : radial.normalize();
-      }
-    } else {
-      const fromRate = Edge.getNormalVectorByRate(edge.sourceRectangleRate);
-      if (fromRate !== null) {
-        startDirection = fromRate;
-      } else {
-        // Center rate or image node interior: use intersection point's rect-edge normal,
-        // falling back to line direction for interior image positions.
-        const sourceRect = edge.source.collisionBox.getRectangle();
-        const isSourceExactPosition =
-          (edge.source instanceof ImageNode || edge.source.constructor.name === "ReferenceBlockNode") &&
-          start.x !== sourceRect.left &&
-          start.x !== sourceRect.right &&
-          start.y !== sourceRect.top &&
-          start.y !== sourceRect.bottom;
-        startDirection = isSourceExactPosition ? lineDirection : sourceRect.getNormalVectorAt(start);
-      }
-    }
-
-    if (edge.target instanceof ConnectPoint) {
-      const byRate = Edge.getNormalVectorByRate(edge.targetRectangleRate);
-      if (byRate !== null) {
-        endDirection = byRate;
-      } else {
-        const center = edge.target.geometryCenter;
-        const radial = end.subtract(center);
-        endDirection = radial.magnitude() === 0 ? lineDirection.multiply(-1) : radial.normalize();
-      }
-    } else {
-      const toRate = Edge.getNormalVectorByRate(edge.targetRectangleRate);
-      if (toRate !== null) {
-        endDirection = toRate;
-      } else {
-        const targetRect = edge.target.collisionBox.getRectangle();
-        const isTargetExactPosition =
-          (edge.target instanceof ImageNode || edge.target.constructor.name === "ReferenceBlockNode") &&
-          end.x !== targetRect.left &&
-          end.x !== targetRect.right &&
-          end.y !== targetRect.top &&
-          end.y !== targetRect.bottom;
-        endDirection = isTargetExactPosition ? lineDirection.multiply(-1) : targetRect.getNormalVectorAt(end);
-      }
-    }
-
-    let edgeWidth = 2;
-    if (Settings.enableAutoEdgeWidth && edge.target instanceof Section && edge.source instanceof Section) {
-      const rect1 = edge.source.collisionBox.getRectangle();
-      const rect2 = edge.target.collisionBox.getRectangle();
-      edgeWidth = Math.min(
-        Math.min(Math.max(rect1.width, rect1.height), Math.max(rect2.width, rect2.height)) / 100,
-        100,
-      );
-    } else if (edge.source instanceof TextNode) {
-      edgeWidth = edge.source.getBorderWidth();
-    }
-
-    const curve = new SymmetryCurve(start, startDirection, end, endDirection);
-
-    // 曲线模式先不屏蔽箭头，有点不美观，空出来一段距离
+    const geometry = getLineEdgeVisualGeometry(edge);
     this.renderArrowCurve(
-      curve,
+      geometry.curve!,
       edge.color.equals(Color.Transparent) ? this.project.stageStyleManager.currentStyle.StageObjectBorder : edge.color,
-      edgeWidth,
+      geometry.width,
       edge,
+      geometry,
     );
-    this.renderText(curve, edge);
+    this.renderText(geometry.curve!, edge);
   }
 
   public renderShiftingState(edge: LineEdge): void {
-    const shiftingMidPoint = edge.shiftingMidPoint;
-    const sourceRectangle = edge.source.collisionBox.getRectangle();
-    const targetRectangle = edge.target.collisionBox.getRectangle();
-
-    // 从source.Center到shiftingMidPoint的线
-    const startLine = new Line(sourceRectangle.center, shiftingMidPoint);
-    const endLine = new Line(shiftingMidPoint, edge.target.collisionBox.getRectangle().center);
-    let startPoint = sourceRectangle.getLineIntersectionPoint(startLine);
-    if (startPoint.equals(sourceRectangle.center)) {
-      startPoint = sourceRectangle.getLineIntersectionPoint(endLine);
-    }
-    let endPoint = targetRectangle.getLineIntersectionPoint(endLine);
-    if (endPoint.equals(targetRectangle.center)) {
-      endPoint = targetRectangle.getLineIntersectionPoint(startLine);
-    }
-    const curve = new SymmetryCurve(
-      startPoint,
-      startLine.direction(),
-      endPoint,
-      endLine.direction().multiply(-1),
-      Math.abs(endPoint.subtract(startPoint).magnitude()) / 2,
-    );
+    const geometry = getLineEdgeVisualGeometry(edge);
     this.renderArrowCurve(
-      curve,
+      geometry.curve!,
       edge.color.equals(Color.Transparent) ? this.project.stageStyleManager.currentStyle.StageObjectBorder : edge.color,
-      2,
+      geometry.width,
       edge,
+      geometry,
     );
-    this.renderText(curve, edge);
+    this.renderText(geometry.curve!, edge);
   }
 
   public renderCycleState(edge: LineEdge): void {
@@ -441,40 +351,34 @@ export class SymmetryCurveEdgeRenderer extends EdgeRendererClass {
    * 渲染curve及箭头,curve.end即箭头头部
    * @param curve
    */
-  private renderArrowCurve(curve: SymmetryCurve, color: Color, width = 2, edge?: LineEdge): void {
+  private renderArrowCurve(
+    curve: SymmetryCurve,
+    color: Color,
+    width = 2,
+    edge?: LineEdge,
+    geometry?: LineEdgeVisualGeometry,
+  ): void {
     if (edge?.isSelected) {
       color = this.project.stageStyleManager.currentStyle.CollideBoxSelected;
     }
     // 绘制曲线本体
     curve.endDirection = curve.endDirection.normalize();
     curve.startDirection = curve.startDirection.normalize();
-    const end = curve.end.clone();
-    const start = curve.start.clone();
-    const startDirection = curve.startDirection.clone(); // source 端离开节点的方向
-    const size = 8 * width; // 箭头大小
-
-    // ── target 端偏移 ──
-    // curve.endDirection 是从节点指向曲线外侧（离开节点）的方向。
-    // subtract(endDirection * offset)：offset < 0 → 往外走，offset > 0 → 往内走
-    const arrowType = edge?.arrowType || "default";
-    let curveEndOffset: number;
-    if (arrowType === "hollow-triangle" || arrowType === "filled-triangle") {
-      const triSize = size * 1.8;
-      curveEndOffset = -triSize; // 往外走，让曲线终点停在三角形底边处
-    } else if (arrowType === "hollow-diamond" || arrowType === "filled-diamond") {
-      curveEndOffset = 0; // 菱形在 source 端，target 端无装饰，直接连到节点边缘
-    } else {
-      curveEndOffset = size / -2; // default（燕尾）：往外推 size/2
-    }
-    curve.end = curve.end.subtract(curve.endDirection.multiply(curveEndOffset));
-
-    // ── source 端偏移（仅菱形需要）──
-    // 菱形的 tip（外侧尖端）在节点边缘外面 ds*2 处（ds = size*1.5）
-    // 曲线起点需要延伸到 tip 处，与 renderDiamondAtSource 中的 ds 保持一致
-    const ds = size * 1.2; // 与 renderDiamondAtSource 中的 ds 一致
-    if (arrowType === "hollow-diamond" || arrowType === "filled-diamond") {
-      // 曲线起点从节点边缘往外推到菱形 tip 处（ds*2）
-      curve.start = curve.start.add(curve.startDirection.multiply(ds * 2));
+    const end = geometry?.arrowEnd.clone() ?? curve.end.clone();
+    const start = geometry?.arrowStart.clone() ?? curve.start.clone();
+    const startDirection = geometry?.sourceDirection.clone() ?? curve.startDirection.clone();
+    const size = 8 * width;
+    if (!geometry) {
+      const arrowType = edge?.arrowType || "default";
+      const endOffset =
+        arrowType === "hollow-triangle" || arrowType === "filled-triangle"
+          ? -size * 1.8
+          : arrowType === "hollow-diamond" || arrowType === "filled-diamond"
+            ? 0
+            : -size / 2;
+      const startOffset = arrowType === "hollow-diamond" || arrowType === "filled-diamond" ? size * 1.2 * 2 : 0;
+      curve.end = curve.end.subtract(curve.endDirection.multiply(endOffset));
+      curve.start = curve.start.add(curve.startDirection.multiply(startOffset));
     }
     // 绘制碰撞箱
     // const segment = 40;
