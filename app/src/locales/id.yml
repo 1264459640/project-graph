@@ -105,13 +105,13 @@ globalMenu:
         B --> C
         C --> D
       generateNodeMermaidByText: Hasilkan Struktur Bersarang dari Teks Mermaid
-      generateNodeMermaidByTextDescription: Mendukung teks mermaid format graph TD, dapat mengenali Section secara otomatis dan membuat struktur bersarang
+      generateNodeMermaidByTextDescription: Mendukung arah flowchart/graph, subgraph bersarang eksplisit, relasi berantai, label, dan gaya garis
       generateNodeMermaidByTextPlaceholder: |
-        graph TD;
-          A[Section A] --> B[Section B];
-          A --> C[Node Biasa];
-          B --> D[Node Lain];
-        ;
+        flowchart TD
+          subgraph groupA["Grup A"]
+            A[Mulai] --> B[Proses]
+          end
+          B -->|Selesai| C[Node Biasa]
   settings:
     title: Pengaturan
     appearance: Personalisasi

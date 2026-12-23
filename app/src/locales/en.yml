@@ -1228,13 +1228,13 @@ globalMenu:
       generateNodeTreeByTextPlaceholder: Enter tree structure text...
       indention: Indentation Characters
       generateNodeMermaidByText: Generate Section Nested Graph from Mermaid
-      generateNodeMermaidByTextDescription: Support graph TD format mermaid text, can automatically identify sections and create nested structures
+      generateNodeMermaidByTextDescription: Support flowchart/graph directions, explicit nested subgraphs, chained edges, labels and line styles
       generateNodeMermaidByTextPlaceholder: |
-        graph TD;
-          A[Section A] --> B[Section B];
-          A --> C[Regular Node];
-          B --> D[Another Node];
-        ;
+        flowchart TD
+          subgraph groupA["Group A"]
+            A[Start] --> B[Process]
+          end
+          B -->|Done| C[Regular Node]
   settings:
     title: Settings
     appearance: Personalization

@@ -158,10 +158,10 @@ globalMenu:
 
         C --> D'
       generateNodeMermaidByText: 根據mermaid文本生成框巢狀網狀結構
-      generateNodeMermaidByTextDescription: 支援 graph TD 格式的 mermaid 文字，可自動辨識 Section
-        並建立巢狀結構
-      generateNodeMermaidByTextPlaceholder: "graph TD;\n  A[Section A] --> B[Section\
-        \ B];\n  A --> C[普通節點];\n  B --> D[另一個節點];\n;"
+      generateNodeMermaidByTextDescription: 支援 flowchart/graph 方向宣告、顯式 subgraph
+        巢狀、鏈式連線、標籤與線型
+      generateNodeMermaidByTextPlaceholder: "flowchart TD\n  subgraph groupA[\"分組 A\"]\n\
+        \    A[入口] --> B[處理]\n  end\n  B -->|完成| C[普通節點]"
   settings:
     title: 設定
     appearance: 個人化

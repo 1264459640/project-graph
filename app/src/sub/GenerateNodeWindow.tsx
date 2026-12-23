@@ -318,12 +318,13 @@ export function GenerateNodeMermaid() {
         <p className="text-muted-foreground mb-4">{t("actions.generate.generateNodeMermaidByTextDescription")}</p>
         <p className="text-xs opacity-50">示例格式：</p>
         <pre className="bg-muted mb-4 rounded p-2 text-xs opacity-50">
-          graph TD; A[Section A] --{">"} B[Section B]; A --{">"} C[普通节点]; B --{">"} D[另一个节点]; E[Section E] --
-          {">"} F[F];
+          {`flowchart TD
+  subgraph groupA["分组 A"]
+    A[入口] --> B[处理]
+  end
+  B -->|完成| C[普通节点]`}
         </pre>
-        <p className="text-xs opacity-50">
-          注意：节点名称中包含 Section 、 章节 、组 或 容器 关键词的将被创建为框（Section）。
-        </p>
+        <p className="text-xs opacity-50">注意：只有显式声明的 subgraph 会创建为框（Section）。</p>
       </div>
       <Textarea
         value={text}

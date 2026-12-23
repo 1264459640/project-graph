@@ -61,6 +61,14 @@ vi.mock("@/core/stage/stageObject/tools/entityDetailsManager", () => ({
     }
   },
 }));
+vi.mock("@/core/service/feedbackService/SoundService", () => ({ SoundService: { play: {} } }));
+vi.mock("@/core/service/feedbackService/effectEngine/effectMachine", () => ({
+  Effects: class Effects {
+    addMoveShadow() {}
+    addEffect() {}
+    addEffects() {}
+  },
+}));
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -69,6 +77,8 @@ beforeEach(() => {
 import { Association } from "@/core/stage/stageObject/abstract/Association";
 import { Entity } from "@/core/stage/stageObject/abstract/StageEntity";
 import { StageObject } from "@/core/stage/stageObject/abstract/StageObject";
+import { Effects } from "@/core/service/feedbackService/effectEngine/effectMachine";
+import { StageManager } from "@/core/stage/stageManager/StageManager";
 import { NodeConnector } from "@/core/stage/stageManager/concreteMethods/StageNodeConnector";
 import { SectionInOutManager } from "@/core/stage/stageManager/concreteMethods/StageSectionInOutManager";
 import { SectionCollisionSolver } from "@/core/stage/stageManager/concreteMethods/SectionCollisionSolver";
@@ -82,9 +92,9 @@ import { StageImport } from "./stageImportEngine";
 type TestProject = {
   stage: StageObject[];
   sectionMoveDepth: number;
-  effects: {
-    addMoveShadow: ReturnType<typeof vi.fn>;
-  };
+  sectionMoveEffects?: unknown;
+  sectionCollisionSolver: SectionCollisionSolver;
+  effects: Effects;
   historyManager: {
     entries: StageObject[][];
     recordStep: ReturnType<typeof vi.fn>;
@@ -104,7 +114,6 @@ type TestProject = {
   };
   nodeConnector: NodeConnector;
   sectionInOutManager: SectionInOutManager;
-  sectionCollisionSolver: SectionCollisionSolver;
   sectionMethods: SectionMethods;
 };
 
@@ -113,77 +122,20 @@ function createProject() {
   const project = {
     stage: [] as StageObject[],
     sectionMoveDepth: 0,
-    effects: {
-      addMoveShadow: vi.fn(),
+    sectionCollisionSolver: {
+      solveOverlaps: vi.fn(),
     },
+    effects: new Effects(undefined as never),
     historyManager: {
       entries: historyEntries,
       recordStep: vi.fn(),
       get: (index: number) => historyEntries[index] ?? [],
     },
-  } as TestProject;
+  } as unknown as TestProject;
 
-  project.stageManager = {
-    add(stageObject, skipUpdateReferences = false) {
-      project.stage.push(stageObject);
-      if (!skipUpdateReferences) {
-        project.stageManager.updateReferences();
-      }
-    },
-    get(uuid) {
-      return project.stage.find((stageObject) => stageObject.uuid === uuid);
-    },
-    getStageObjects() {
-      return project.stage;
-    },
-    getEntities() {
-      return project.stage.filter((stageObject) => stageObject instanceof Entity);
-    },
-    getSections() {
-      return project.stage.filter((stageObject) => stageObject instanceof Section);
-    },
-    getAssociations() {
-      return project.stage.filter((stageObject) => stageObject instanceof Association);
-    },
-    getLineEdges() {
-      return project.stage.filter((stageObject) => stageObject instanceof LineEdge);
-    },
-    isEntityExists(uuid) {
-      return project.stage.some((stageObject) => stageObject.uuid === uuid);
-    },
-    delete(stageObject) {
-      const index = project.stage.indexOf(stageObject);
-      if (index >= 0) {
-        project.stage.splice(index, 1);
-      }
-    },
-    updateReferences() {
-      const sections = project.stageManager.getSections();
-      for (const section of sections) {
-        section.children = section.children.filter((child) => project.stage.includes(child));
-        for (const child of section.children) {
-          if (!child.parentSection || !project.stage.includes(child.parentSection)) {
-            child.parentSection = section;
-          }
-        }
-      }
-      const depthOf = (section: Section) => {
-        let depth = 0;
-        let parent = section.parentSection;
-        while (parent) {
-          depth++;
-          parent = parent.parentSection;
-        }
-        return depth;
-      };
-      for (const section of [...sections].sort((left, right) => depthOf(right) - depthOf(left))) {
-        section.adjustLocationAndSize();
-      }
-    },
-  };
+  project.stageManager = new StageManager(project as never) as never;
   project.nodeConnector = new NodeConnector(project as never);
   project.sectionInOutManager = new SectionInOutManager(project as never);
-  project.sectionCollisionSolver = new SectionCollisionSolver(project as never);
   project.sectionMethods = new SectionMethods(project as never);
   project.historyManager.recordStep.mockImplementation(() => {
     historyEntries.push([...project.stage]);
@@ -375,6 +327,27 @@ d -.-> a`);
     }
   });
 
+  it("keeps labeled cross-container edges clear of every node", () => {
+    const { project, stageImport } = createProject();
+    stageImport.addNodeMermaidByText(`flowchart LR
+subgraph sourceGroup["来源组"]
+  a[输入] --> b[解析]
+end
+subgraph targetGroup["目标组"]
+  c[渲染] --> d[导出]
+end
+b -->|跨组同步并校验| c
+d -.->|回退| a`);
+
+    const nodes = entities(project).filter((entity) => entity instanceof TextNode) as TextNode[];
+    for (const edge of edges(project)) {
+      if (!edge.text) continue;
+      for (const node of nodes) {
+        expect(edge.textRectangle.isCollideWith(node.rectangle)).toBe(false);
+      }
+    }
+  });
+
   it("rejects invalid or incomplete source without creating partial objects or history", () => {
     const { project, stageImport } = createProject();
     const before = [...project.stage];
@@ -427,6 +400,44 @@ F --> G[(数据库)] --> H>非对称] --> I[don't stop]`);
       .map((node) => node.text);
     expect(labels).toEqual(["圆角 (v2)", "圆形", "判断", "胶囊", "六边形", "子流程", "数据库", "非对称", "don't stop"]);
     expect(edges(project)).toHaveLength(8);
+  });
+
+  it("keeps self-loop labels outside the node and preserves cycle edges", () => {
+    const { project, stageImport } = createProject();
+    stageImport.addNodeMermaidByText(`flowchart TD
+A[自环] -->|重试| A
+A --> B[结束]`);
+
+    expect(edges(project)).toHaveLength(2);
+    const selfLoop = edges(project).find((edge) => edge.source === edge.target)!;
+    expect(selfLoop.text).toBe("重试");
+    expect(selfLoop.textRectangle.isCollideWith(selfLoop.source.collisionBox.getRectangle())).toBe(false);
+  });
+
+  it("keeps quoted semicolons and comment-like text inside labels", () => {
+    const { project, stageImport } = createProject();
+    stageImport.addNodeMermaidByText(`flowchart LR
+A['first; %% literal'] --> B["second; %% literal"]
+B --> C[third]
+%% trailing comment`);
+
+    expect(
+      entities(project)
+        .filter((entity) => entity instanceof TextNode)
+        .map((node) => node.text),
+    ).toEqual(["first; %% literal", "second; %% literal", "third"]);
+    expect(edges(project)).toHaveLength(2);
+  });
+
+  it("parses long chains and long labels in linear passes", () => {
+    const { project, stageImport } = createProject();
+    const label = "长标签".repeat(800);
+    const chain = Array.from({ length: 120 }, (_, index) => `node${index}`).join(" --> ");
+    stageImport.addNodeMermaidByText(`flowchart LR\n${chain}\nnode119 -->|${label}| node0`);
+
+    expect(entities(project).filter((entity) => entity instanceof TextNode)).toHaveLength(120);
+    expect(edges(project)).toHaveLength(120);
+    expect(edges(project).at(-1)?.text).toBe(label);
   });
 
   it("lays out disconnected roots deterministically without overlapping them", () => {

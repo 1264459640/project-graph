@@ -63,14 +63,15 @@ export class StageImport {
 
   /**
    * 根据 mermaid 文本生成框嵌套网状结构
-   * 支持 graph TD 格式的 mermaid 文本
+   * 支持 flowchart/graph 方向声明、显式 subgraph 嵌套和标准连线语法
    * @param text Mermaid 格式文本
    * @param diffLocation 偏移位置
    * @example
-   * graph TD;
-   *   A[Section A] --> B[Section B];
-   *   A --> C[C];
-   *   B --> D[D];
+   * flowchart TD
+   *   subgraph group["分组"]
+   *     A[入口] --> B[处理]
+   *   end
+   *   B -->|完成| C[C]
    */
   public addNodeMermaidByText(text: string, diffLocation: Vector = Vector.getZero()) {
     return this.mermaidImporter.import(text, diffLocation);

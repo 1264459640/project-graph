@@ -1,6 +1,6 @@
 export type MermaidDirection = "TD" | "TB" | "LR" | "RL" | "BT";
 export type MermaidLineType = "solid" | "dashed" | "double";
-export type MermaidNodeShape = "rectangle" | "round" | "stadium" | "circle" | "rhombus" | "hexagon";
+type MermaidNodeShape = "rectangle" | "round" | "stadium" | "circle" | "rhombus" | "hexagon";
 
 export type MermaidNodeModel = {
   kind: "node";
@@ -104,18 +104,18 @@ const SHAPE_DEFINITIONS: Array<{
   },
 ];
 const UNLABELED_EDGE_OPERATORS: Array<{ pattern: RegExp; lineType: MermaidLineType }> = [
-  { pattern: /^-\.+->/, lineType: "dashed" },
-  { pattern: /^={2,}>/, lineType: "double" },
-  { pattern: /^-{2,}>/, lineType: "solid" },
+  { pattern: /-\.+->/y, lineType: "dashed" },
+  { pattern: /={2,}>/y, lineType: "double" },
+  { pattern: /-{2,}>/y, lineType: "solid" },
 ];
 const LABELED_EDGE_OPERATORS: Array<{
   prefix: string;
   closingPattern: RegExp;
   lineType: MermaidLineType;
 }> = [
-  { prefix: "-.", closingPattern: /\.->/g, lineType: "dashed" },
-  { prefix: "==", closingPattern: /={2,}>/g, lineType: "double" },
-  { prefix: "--", closingPattern: /-{2,}>/g, lineType: "solid" },
+  { prefix: "-.", closingPattern: /\.->/y, lineType: "dashed" },
+  { prefix: "==", closingPattern: /={2,}>/y, lineType: "double" },
+  { prefix: "--", closingPattern: /-{2,}>/y, lineType: "solid" },
 ];
 
 function isWhitespace(character: string): boolean {
@@ -138,6 +138,14 @@ function decodeMermaidText(value: string): string {
     .replace(/&gt;/gi, ">")
     .replace(/&amp;/gi, "&")
     .replace(/<br\s*\/?>/gi, "\n");
+}
+
+function isQuoteOpening(text: string, index: number): boolean {
+  const character = text[index];
+  if (character === '"') return true;
+  if (character !== "'") return false;
+  if (index === 0) return true;
+  return /[\s[({|:=]/.test(text[index - 1]);
 }
 
 function parseQuotedText(text: string, start: number): { value: string; end: number } | undefined {
@@ -193,7 +201,7 @@ function stripLineComment(line: string): string {
       if (character === quote) quote = null;
       continue;
     }
-    if (character === '"') {
+    if (isQuoteOpening(line, index)) {
       quote = character;
       continue;
     }
@@ -232,7 +240,7 @@ function splitStatements(line: string): string[] {
       if (character === quote) quote = null;
       continue;
     }
-    if (character === '"') {
+    if (isQuoteOpening(line, index)) {
       quote = character;
       continue;
     }
@@ -311,7 +319,7 @@ function findClosingDelimiter(
       if (character === quote) quote = null;
       continue;
     }
-    if (character === '"') {
+    if (isQuoteOpening(text, index)) {
       quote = character;
       continue;
     }
@@ -354,7 +362,7 @@ function findPairedClosingDelimiter(
       if (character === quote) quote = null;
       continue;
     }
-    if (character === '"') {
+    if (isQuoteOpening(text, index)) {
       quote = character;
       continue;
     }
@@ -451,15 +459,13 @@ function findUnquotedDelimiter(text: string, start: number, pattern: RegExp): Re
       if (character === quote) quote = null;
       continue;
     }
-    if (character === '"') {
+    if (isQuoteOpening(text, index)) {
       quote = character;
       continue;
     }
     pattern.lastIndex = index;
     const match = pattern.exec(text);
-    if (match?.index === index) {
-      return match;
-    }
+    if (match) return match;
   }
   return undefined;
 }
@@ -469,7 +475,7 @@ function consumePipeLabel(text: string, start: number): { label: string; end: nu
   if (text[pipeStart] !== "|") {
     return { label: "", end: start };
   }
-  const closingPipe = findUnquotedDelimiter(text, pipeStart + 1, /\|/g);
+  const closingPipe = findUnquotedDelimiter(text, pipeStart + 1, /\|/y);
   if (!closingPipe) {
     throw new Error('Mermaid 连线标签缺少结束符 "|"');
   }
@@ -500,9 +506,10 @@ function parseLabeledOperator(
 function parseEdgeOperator(text: string, start: number): ParsedEdgeOperator | undefined {
   const index = skipWhitespace(text, start);
   for (const operator of UNLABELED_EDGE_OPERATORS) {
-    const match = operator.pattern.exec(text.slice(index));
+    operator.pattern.lastIndex = index;
+    const match = operator.pattern.exec(text);
     if (!match) continue;
-    const arrowEnd = index + match[0].length;
+    const arrowEnd = match.index + match[0].length;
     const piped = consumePipeLabel(text, arrowEnd);
     return {
       label: piped.label,

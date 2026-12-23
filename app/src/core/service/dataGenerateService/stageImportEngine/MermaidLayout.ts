@@ -6,7 +6,6 @@ import {
   type GraphLayoutOptions,
   type GraphLayoutPoint,
 } from "@/core/service/controlService/autoLayoutEngine/graphLayoutEngine";
-import { Settings } from "@/core/service/Settings";
 import type { MermaidContainerModel, MermaidEdgeModel, MermaidGraphItem, MermaidGraphModel } from "./MermaidParser";
 
 const SECTION_CONTENT_PADDING = 30;
@@ -46,6 +45,21 @@ type LevelLayout = {
   positions: Record<string, GraphLayoutPoint>;
   rects: Map<string, MermaidLayoutRect>;
 };
+
+function offsetRects(
+  target: Map<string, MermaidLayoutRect>,
+  source: ReadonlyMap<string, MermaidLayoutRect>,
+  offset: GraphLayoutPoint,
+): void {
+  for (const [id, rect] of source) {
+    target.set(id, {
+      x: offset.x + rect.x,
+      y: offset.y + rect.y,
+      width: rect.width,
+      height: rect.height,
+    });
+  }
+}
 
 function directChildOf(
   endpointId: string,
@@ -103,7 +117,7 @@ function getLayoutOptions(
   const minimumLayerGap = horizontal ? MIN_HORIZONTAL_LAYER_GAP : MIN_VERTICAL_LAYER_GAP;
   return {
     direction: horizontal ? "horizontal" : "vertical",
-    labelMode: Settings.lineStyle === "straight" ? "straight" : "bezier",
+    labelMode: "straight",
     nodeGap,
     layerGap: Math.max(layerGap, minimumLayerGap, labelExtent + 64),
   };
@@ -184,47 +198,22 @@ function layoutLevel(
 
   let nodeGap = BASE_NODE_GAP;
   let layerGap = 0;
-  let options = getLayoutOptions(
-    model,
-    levelEdges.map((entry) => entry.layoutEdge),
-    nodeGap,
-    layerGap,
-  );
-  let result = computeGraphLayout(
-    nodes,
-    levelEdges.map((entry) => entry.layoutEdge),
-    {
-      ...options,
-      strategy: "layered",
-    },
-  );
+  const layoutEdges = levelEdges.map((entry) => entry.layoutEdge);
+  const runLayout = (currentNodeGap: number, currentLayerGap: number) => {
+    const options = getLayoutOptions(model, layoutEdges, currentNodeGap, currentLayerGap);
+    const result = computeGraphLayout(nodes, layoutEdges, { ...options, strategy: "layered" });
+    return { options, result };
+  };
+  let { options, result } = runLayout(nodeGap, layerGap);
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const metrics = evaluateGraphLayout(
-      nodes,
-      levelEdges.map((entry) => entry.layoutEdge),
-      result.positions,
-      options,
-    );
+    const metrics = evaluateGraphLayout(nodes, layoutEdges, result.positions, options);
     if (metrics.nodeOverlapCount === 0 && metrics.labelLabelOverlapCount === 0 && metrics.labelNodeOverlapCount === 0) {
       break;
     }
     nodeGap *= 1.5;
-    layerGap = Math.max(layerGap * 1.5, 160);
-    options = getLayoutOptions(
-      model,
-      levelEdges.map((entry) => entry.layoutEdge),
-      nodeGap,
-      layerGap,
-    );
-    result = computeGraphLayout(
-      nodes,
-      levelEdges.map((entry) => entry.layoutEdge),
-      {
-        ...options,
-        strategy: "layered",
-      },
-    );
+    layerGap = Math.max(layerGap * 1.5, MIN_HORIZONTAL_LAYER_GAP);
+    ({ options, result } = runLayout(nodeGap, layerGap));
   }
 
   const positions = mirrorPositions(model, nodes, result.positions);
@@ -283,14 +272,7 @@ export function layoutMermaidGraph(input: MermaidLayoutInput): MermaidLayoutResu
         if (child.kind === "container") {
           const childLayout = containerLayouts.get(child.id);
           if (!childLayout) throw new Error(`Mermaid 布局缺少嵌套分组: ${child.id}`);
-          for (const [descendantId, rect] of childLayout.rects) {
-            rects.set(descendantId, {
-              x: childX + rect.x,
-              y: childY + rect.y,
-              width: rect.width,
-              height: rect.height,
-            });
-          }
+          offsetRects(rects, childLayout.rects, { x: childX, y: childY });
         }
       }
     }
@@ -312,6 +294,15 @@ export function layoutMermaidGraph(input: MermaidLayoutInput): MermaidLayoutResu
     }
   }
   const rootLevel = layoutLevel(model, null, rootChildren, rootSizes, itemById, edgeLabelSizes);
+  const offsetRecordRects = (
+    target: Record<string, MermaidLayoutRect>,
+    source: ReadonlyMap<string, MermaidLayoutRect>,
+    offset: GraphLayoutPoint,
+  ) => {
+    for (const [id, rect] of source) {
+      target[id] = { x: offset.x + rect.x, y: offset.y + rect.y, width: rect.width, height: rect.height };
+    }
+  };
   const rects: Record<string, MermaidLayoutRect> = {};
   for (const child of rootChildren) {
     const position = rootLevel.positions[child.id];
@@ -321,14 +312,7 @@ export function layoutMermaidGraph(input: MermaidLayoutInput): MermaidLayoutResu
     if (child.kind === "container") {
       const childLayout = containerLayouts.get(child.id);
       if (!childLayout) throw new Error(`Mermaid 布局缺少顶层分组: ${child.id}`);
-      for (const [descendantId, rect] of childLayout.rects) {
-        rects[descendantId] = {
-          x: position.x + rect.x,
-          y: position.y + rect.y,
-          width: rect.width,
-          height: rect.height,
-        };
-      }
+      offsetRecordRects(rects, childLayout.rects, position);
     }
   }
   return { rects };
