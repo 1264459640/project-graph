@@ -113,7 +113,7 @@ export class Renderer {
   }
 
   private renderRemoteMovePreviews() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const previews = this.project.collaboration.getRemoteMovePreviews();
     if (previews.length === 0) return;
     const ctx = this.project.canvas.ctx;
@@ -151,7 +151,7 @@ export class Renderer {
   }
 
   private renderRemoteViewports() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const viewports = this.project.collaboration.getRemoteViewports();
     if (viewports.length === 0) return;
     const ctx = this.project.canvas.ctx;
@@ -199,7 +199,7 @@ export class Renderer {
   }
 
   private renderRemoteCursors() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const cursors = this.project.collaboration.getRemoteCursors();
     const cursorChats = this.project.collaboration.getRemoteCursorChats();
     if (cursors.length === 0 && cursorChats.length === 0) return;
@@ -303,7 +303,7 @@ export class Renderer {
   }
 
   private renderCollabOverlays() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const locks = this.project.collaboration
       .getLocks()
       .filter((lock) => lock.sessionId !== this.project.collaboration.currentSessionId);
