@@ -239,4 +239,131 @@ describe("collaboration local save attachment roundtrip", () => {
     expect(restored.map((object) => object.constructor)).toEqual([ImageNode, SvgNode]);
     expect(restored.map((object) => object.attachmentId)).toEqual([imageId, svgId]);
   });
+
+  it("waits for pending attachment downloads before saving local content", async () => {
+    const project = new Project(Uri.file("/workspace/collab-canvas.prg")) as Project & { writes: Uint8Array[] };
+    (project as unknown as { writes: Uint8Array[] }).writes = [];
+    project.registerFileSystemProvider("file", CapturingFileSystemProvider);
+    const noopElement = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    Object.assign(project, {
+      canvas: { element: noopElement },
+      stageManager: {
+        getSelectedStageObjectsRaw: () => [],
+        updateReferences: vi.fn(),
+      },
+      loop: vi.fn(),
+    });
+
+    const service = new CollaborationService(project);
+    Object.assign(project, { collaboration: service });
+    Object.assign(service, { roomId: "room-1", sessionToken: "test-token", deferLocalSaveForAttachments: true });
+
+    let resolveDownload!: (blob: Blob) => void;
+    collabApi.downloadCollabAttachment.mockImplementationOnce(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveDownload = resolve;
+        }),
+    );
+
+    const downloadPromise = (
+      service as unknown as { downloadAttachments: (ids: Iterable<string>) => Promise<void> }
+    ).downloadAttachments(["race-image"]);
+    await vi.waitFor(() => expect(resolveDownload).toBeDefined());
+
+    const savePromise = project.save({ includeThumbnail: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((project as unknown as { writes: Uint8Array[] }).writes).toHaveLength(0);
+
+    resolveDownload(new Blob(["late-image"], { type: "image/png" }));
+    await downloadPromise;
+    await savePromise;
+
+    const writes = (project as unknown as { writes: Uint8Array[] }).writes;
+    expect(writes).toHaveLength(1);
+    const attachments = new Map<string, Blob>();
+    await parseProjectFile(writes[0]!, new Decoder(), attachments);
+    expect([...attachments.keys()]).toEqual(["race-image"]);
+    expect(await attachments.get("race-image")!.text()).toBe("late-image");
+  });
+
+  it("saves downloaded attachments before reconnecting a bound room finishes", async () => {
+    const imageId = "reconnect-image";
+    const imageBlob = new Blob(["reconnect-bytes"], { type: "image/png" });
+    const project = new Project(Uri.file("/workspace/collab-canvas.prg")) as Project & { writes: Uint8Array[] };
+    (project as unknown as { writes: Uint8Array[] }).writes = [];
+    project.registerFileSystemProvider("file", CapturingFileSystemProvider);
+    const noopElement = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    Object.assign(project, {
+      canvas: { element: noopElement },
+      stageManager: {
+        getSelectedStageObjectsRaw: () => [],
+        updateReferences: vi.fn(),
+      },
+      loop: vi.fn(),
+    });
+    project.metadata = {
+      version: "2.7.0",
+      collab: { roomId: "room-1", roomCode: "room-1", boundAt: 1 },
+    };
+
+    const service = new CollaborationService(project);
+    Object.assign(project, { collaboration: service });
+    vi.spyOn(
+      CollaborationService.prototype as unknown as {
+        connectWs: (token: string, roomId: string) => Promise<void>;
+      },
+      "connectWs",
+    ).mockResolvedValue();
+
+    const imageNode = new ImageNode(project, {
+      uuid: "33333333-3333-4333-8333-333333333333",
+      attachmentId: imageId,
+    });
+    project.stage = [];
+    project.attachments.clear();
+    const serverStage = stageArrayToMap(serialize([imageNode]) as unknown[]);
+
+    const joined = {
+      roomId: "room-1",
+      roomCode: "room-1",
+      inviteCode: "invite-1",
+      version: 1,
+      stage: serverStage,
+      tags: [],
+      references: { sections: {}, files: [] },
+      members: [{ userId: "user-1", role: "owner", name: "测试用户", email: "test@example.com" }],
+      title: "协作画布",
+      description: "",
+      listed: false,
+      inviteRequired: false,
+      requiresPassword: false,
+      defaultRole: "viewer",
+      editPolicy: "open",
+      editRequests: [],
+      ownerId: "user-1",
+      createdAt: 1,
+      updatedAt: 1,
+      you: { userId: "user-1", role: "owner", name: "测试用户", email: "test@example.com" },
+    } as unknown as JoinRoomResponse;
+    collabApi.joinCollabRoom.mockResolvedValue(joined);
+    collabApi.listCollabAttachments.mockResolvedValue([{ attachmentId: imageId, contentType: imageBlob.type }]);
+    collabApi.downloadCollabAttachment.mockResolvedValue(imageBlob);
+    collabApi.uploadCollabAttachment.mockResolvedValue(undefined);
+
+    await service.reconnectBoundRoom();
+
+    const writes = (project as unknown as { writes: Uint8Array[] }).writes;
+    expect(writes).toHaveLength(1);
+    const attachments = new Map<string, Blob>();
+    await parseProjectFile(writes[0]!, new Decoder(), attachments);
+    expect([...attachments.keys()]).toEqual([imageId]);
+    expect(await attachments.get(imageId)!.text()).toBe("reconnect-bytes");
+  });
 });

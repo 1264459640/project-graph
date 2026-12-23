@@ -372,6 +372,7 @@ export class Project extends Tab {
 
   // 备份也要用到这个
   async getFileContent(options: { includeThumbnail?: boolean } = {}) {
+    await this.collaboration?.waitForPendingAttachments?.();
     const includeThumbnail = options.includeThumbnail !== false;
     const serializedStage = serialize(this.stage);
     const encodedStage = this.encoder.encode(serializedStage);
