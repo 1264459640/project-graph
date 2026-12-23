@@ -1,6 +1,6 @@
 # 分支规范（客户端专用）
 
-> 本文件只存在于客户端发布集成分支 `lrss3-dev`，属于客户端专用内容。禁止将它合并、复制或 cherry-pick 到任何可能向官方仓库提交 PR 的功能分支。
+> 本文件、根目录 `README.md` 与 `CLIENT_ROADMAP.md` 只存在于客户端发布集成分支 `lrss3-dev`，属于客户端专用内容。禁止将它们合并、复制或 cherry-pick 到任何可能向官方仓库提交 PR 的功能分支。
 
 ## 目标
 
@@ -50,7 +50,7 @@ git merge --ff-only graphif/master
   - 客户端版本号（如 `app/src-tauri/tauri.conf.json`）；
   - 仅客户端使用的配置和脚本调整；
   - 根目录 `.gitignore` 中仅供本地使用的忽略项；
-  - 本规范文档 `BRANCHING.md`。
+  - 本规范文档 `BRANCHING.md`、客户端专用的根 `README.md` 与 `CLIENT_ROADMAP.md`。
 - 不再直接在 `lrss3-dev` 上开发业务功能；功能改动先进入功能分支，再合入 `lrss3-dev`。
 - 禁止把 `lrss3-dev` 合并进功能分支，也禁止把 `lrss3-dev` 作为 PR 分支提交给官方仓库。
 
@@ -65,10 +65,14 @@ git merge --ff-only graphif/master
 | `fix/windows-ownership-test`         | 修复 Windows 下所有权哈希测试断言                                                                                 | 基于 `master`                                           |
 | `chore/eslint-config-fixes`          | 修复 ESLint 配置与既有格式问题                                                                                    | 基于 `master`                                           |
 | `fix/cli-windows-tests`              | 修复 Windows 下 CLI 测试跳过、环境与启动问题                                                                      | 基于 `master`                                           |
+| `fix/drag-collision`                 | 多选刚性移动、路径扫描碰撞与屏幕空间拖拽位移修正                                                                  | 基于 `master`                                           |
 | `feat/self-hosted-server`            | 账户页支持配置自建服务器、内置注册登录并使用系统凭据库持久化会话                                                  | 基于 `master`                                           |
 | `feat/collaboration`                 | 协作面板/服务、离线合并与冲突处理、元素锁、实时预览与视口同步、本地自动保存、只读保护、附件完整性、保存队列及文案 | 基于 `master`                                           |
 | `feat/desktop-mcp`                   | 桌面端 MCP 服务、工具桥接、布局引擎可读性与设置界面                                                               | 基于 `master`                                           |
+| `feat/keybind-hint`                  | 扩展快捷键提示的显示上下文与排序                                                                                  | 基于 `master`                                           |
 | `feat/canvas-assistant`              | 画布助手 CLI 接口与协作操作 skill、助手笔迹显示修正                                                               | **基于 `feat/collaboration`**，需先合并或上游化协作分支 |
+| `feat/mtu-edge-exclusion`            | 支持多端连线排除节点并生成凹包边界，以及右键菜单与快捷键                                                          | 基于 `master`                                           |
+| `feat/mtu-edge-add-nodes`            | 支持将选中节点快速加入已有凸包                                                                                    | 基于 `master`                                           |
 
 说明：
 
@@ -156,7 +160,7 @@ git push github feat/<topic>
 ## 禁止事项
 
 - 禁止直接在 `master` 上开发或向官方分支 force push。
-- 禁止把 `BRANCHING.md`、`.local-plans/`、客户端发布版本号、仅发布使用的配置等带入功能分支或官方 PR。
+- 禁止把 `BRANCHING.md`、根 `README.md`、`CLIENT_ROADMAP.md`、`.local-plans/`、客户端发布版本号、仅发布使用的配置等带入功能分支或官方 PR。
 - 禁止将 `lrss3-dev` 合并进功能分支，或把 `lrss3-dev` 整体提交给官方。
 - 禁止在一个分支或一个提交中混合多个无关功能；拆分提交时按主题整理。
 - 禁止手改 `app/src/locales/zh_TW.yml`；需要更新时执行 `pnpm --filter @graphif/project-graph sync-locales` 后提交生成结果。
