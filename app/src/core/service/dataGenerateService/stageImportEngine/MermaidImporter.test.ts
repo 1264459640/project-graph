@@ -348,6 +348,74 @@ d -.->|回退| a`);
     }
   });
 
+  it("spreads opposing labeled edges instead of stacking their labels", () => {
+    const { project, stageImport } = createProject();
+    stageImport.addNodeMermaidByText(`flowchart TD
+subgraph sourceGroup["来源组"]
+  a[输入] --> b[解析]
+end
+subgraph targetGroup["目标组"]
+  c[渲染] --> d[导出]
+end
+b -->|跨组同步并校验| c
+d -->|回退结果| a`);
+
+    const labeledEdges = edges(project).filter((edge) => edge.text);
+    expect(labeledEdges).toHaveLength(2);
+    expect(labeledEdges[0].textRectangle.isCollideWith(labeledEdges[1].textRectangle)).toBe(false);
+    const nodes = entities(project).filter((entity) => entity instanceof TextNode);
+    for (const edge of labeledEdges) {
+      for (const node of nodes) {
+        if (node.uuid === edge.source.uuid || node.uuid === edge.target.uuid) continue;
+        expect(node.rectangle.isCollideWithLine(edge.bodyLine)).toBe(false);
+      }
+    }
+  });
+
+  it("keeps section endpoints centered while spreading labeled edges", () => {
+    const { project, stageImport } = createProject();
+    stageImport.addNodeMermaidByText(`flowchart TD
+subgraph group["分组"]
+  inner[内容]
+end
+outside[外部]
+group -->|分组同步| outside
+outside -->|回退结果| group`);
+
+    const section = entities(project).find((entity) => entity instanceof Section) as Section;
+    const labeledEdges = edges(project).filter((edge) => edge.text);
+    expect(labeledEdges).toHaveLength(2);
+    expect(labeledEdges.every((edge) => edge.shiftingIndex !== 0)).toBe(true);
+    for (const edge of labeledEdges) {
+      if (edge.source instanceof Section) {
+        expect(edge.sourceRectangleRate.x).toBe(0.5);
+        expect(edge.sourceRectangleRate.y).toBe(0.5);
+      }
+      if (edge.target instanceof Section) {
+        expect(edge.targetRectangleRate.x).toBe(0.5);
+        expect(edge.targetRectangleRate.y).toBe(0.5);
+      }
+    }
+    expect(labeledEdges[0].textRectangle.isCollideWith(labeledEdges[1].textRectangle)).toBe(false);
+    expect(section.children).toHaveLength(1);
+  });
+
+  it("spreads three parallel labeled edges without stacking labels", () => {
+    const { project, stageImport } = createProject();
+    stageImport.addNodeMermaidByText(`flowchart TD
+A[起点] -->|同步数据| B[终点]
+A -->|校验结果| B
+B -->|返回状态| A`);
+
+    const labeledEdges = edges(project).filter((edge) => edge.text);
+    expect(labeledEdges).toHaveLength(3);
+    for (let left = 0; left < labeledEdges.length; left++) {
+      for (let right = left + 1; right < labeledEdges.length; right++) {
+        expect(labeledEdges[left].textRectangle.isCollideWith(labeledEdges[right].textRectangle)).toBe(false);
+      }
+    }
+  });
+
   it("rejects invalid or incomplete source without creating partial objects or history", () => {
     const { project, stageImport } = createProject();
     const before = [...project.stage];
@@ -517,8 +585,10 @@ c --> b`;
         (edge.target as TextNode).text,
         edge.text,
         edge.lineType,
+        edge.shiftingIndex,
         edge.sourceRectangleRate,
         edge.targetRectangleRate,
+        edge.textRectangle,
       ]),
     });
     expect(snapshot(second.project)).toEqual(snapshot(first.project));
