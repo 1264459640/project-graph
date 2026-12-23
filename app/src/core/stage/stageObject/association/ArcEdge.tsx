@@ -10,6 +10,8 @@ import { Edge } from "@/core/stage/stageObject/association/Edge";
 import { Section } from "@/core/stage/stageObject/entity/Section";
 import { TextNode } from "@/core/stage/stageObject/entity/TextNode";
 import { Settings } from "@/core/service/Settings";
+import { HitStroke } from "@/core/stage/stageObject/collisionBox/HitStroke";
+import { getLineEdgeStrokeRadius } from "./LineEdgeVisualGeometry";
 
 /**
  * 三点定圆的辅助结果
@@ -319,6 +321,16 @@ export class ArcEdge extends Edge {
     const geo = this.arcGeometry;
     const start = this.clippedStart;
     const end = this.clippedEnd;
+    const arrowType = this.arrowType || "default";
+    const arrowSize = (15 * this.edgeWidth) / 2;
+    const arrowMetricsSize = arrowSize * 1.2;
+    const startAngleOffset =
+      arrowType === "hollow-diamond" || arrowType === "filled-diamond" ? (arrowMetricsSize * 2) / geo.radius : 0;
+    if (geo.radius > 1e6) {
+      return new CollisionBox([
+        new HitStroke([new Line(start, end)], getLineEdgeStrokeRadius(this.edgeWidth, this.lineType || "solid")),
+      ]);
+    }
 
     const startAngle = angleFromCenter(geo.center, start);
     const endAngle = angleFromCenter(geo.center, end);
@@ -334,13 +346,20 @@ export class ArcEdge extends Edge {
     }
 
     // 用线段近似弧线作为碰撞箱（与 renderArcEdge 中的画弧方向完全一致）
-    const points = sampleArcPoints(geo.center, geo.radius, startAngle, adjustedEnd, geo.counterclockwise);
+    const points = sampleArcPoints(
+      geo.center,
+      geo.radius,
+      startAngle + (geo.counterclockwise ? -startAngleOffset : startAngleOffset),
+      adjustedEnd,
+      geo.counterclockwise,
+      64,
+    );
 
     const lines: Line[] = [];
     for (let i = 0; i < points.length - 1; i++) {
       lines.push(new Line(points[i], points[i + 1]));
     }
-    return new CollisionBox(lines);
+    return new CollisionBox([new HitStroke(lines, getLineEdgeStrokeRadius(this.edgeWidth, this.lineType || "solid"))]);
   }
 
   get edgeWidth(): number {

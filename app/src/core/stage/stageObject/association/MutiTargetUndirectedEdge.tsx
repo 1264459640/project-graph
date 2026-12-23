@@ -8,6 +8,8 @@ import { getMultiLineTextSize } from "@/utils/font";
 import { Color, Vector } from "@graphif/data-structures";
 import { id, passExtraAtArg1, passObject, serializable } from "@graphif/serializer";
 import { Line, Rectangle, Shape } from "@graphif/shapes";
+import { HitStroke } from "@/core/stage/stageObject/collisionBox/HitStroke";
+import { getLineEdgeStrokeRadius } from "./LineEdgeVisualGeometry";
 
 /**
  * 无向边的箭头类型
@@ -137,12 +139,18 @@ export class MultiTargetUndirectedEdge extends ConnectableAssociation {
       }
       return new CollisionBox(shapes);
     } else {
-      // line类型：保持现有实现
       const center = this.centerLocation;
       const shapes: Shape[] = [];
-      for (const node of this.associationList) {
-        const line = new Line(center, node.collisionBox.getRectangle().center);
-        shapes.push(line);
+      for (let index = 0; index < this.associationList.length; index++) {
+        const node = this.associationList[index];
+        const nodeRectangle = node.collisionBox.getRectangle();
+        const targetLocation = nodeRectangle.getInnerLocationByRateVector(this.rectRates[index] ?? Vector.same(0.5));
+        const line = new Line(center, targetLocation);
+        const targetPoint = nodeRectangle.getLineIntersectionPoint(line);
+        const toCenterPoint = this.text !== "" ? this.textRectangle.getLineIntersectionPoint(line) : center;
+        shapes.push(
+          new HitStroke([new Line(targetPoint, toCenterPoint)], getLineEdgeStrokeRadius(2, this.lineType || "solid")),
+        );
       }
       return new CollisionBox(shapes);
     }

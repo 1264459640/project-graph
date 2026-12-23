@@ -26,6 +26,7 @@ import { TextNode } from "../entity/TextNode";
 import { Section } from "../entity/Section";
 import { LineEdge } from "./LineEdge";
 import { EdgeCollisionBoxGetter } from "./EdgeCollisionBoxGetter";
+import { getLineEdgeVisualGeometry } from "./LineEdgeVisualGeometry";
 import { Settings } from "@/core/service/Settings";
 
 function node(x: number) {
@@ -82,7 +83,7 @@ describe("edge geometry cache", () => {
     expect(edge.bodyLine).not.toBe(line);
   });
   it("invalidates collision geometry for line style, offset and width changes", () => {
-    const { source, edge } = setup();
+    const { source, target, edge } = setup();
     let box = edge.collisionBox;
     setting.style("straight");
     expect(edge.collisionBox).not.toBe(box);
@@ -94,6 +95,10 @@ describe("edge geometry cache", () => {
     source.getBorderWidth = () => 8;
     expect(edge.collisionBox).not.toBe(box);
     box = edge.collisionBox;
+    Object.setPrototypeOf(source, Section.prototype);
+    Object.setPrototypeOf(target, Section.prototype);
+    source.collisionBox = new CollisionBox([new Rectangle(new Vector(0, 0), new Vector(5000, 5000))]);
+    target.collisionBox = new CollisionBox([new Rectangle(new Vector(6000, 0), new Vector(5000, 5000))]);
     Settings.enableAutoEdgeWidth = true;
     expect(edge.collisionBox).not.toBe(box);
   });
@@ -106,5 +111,69 @@ describe("edge geometry cache", () => {
     expect(edge.collisionBox.getRectangle().height).toBe(200);
     Object.setPrototypeOf(source, Section.prototype);
     expect(edge.collisionBox.getRectangle().height).toBe(200);
+  });
+  it("hits the full visible width of thick auto-width section curves", () => {
+    const source = node(0);
+    const target = node(6000);
+    source.collisionBox = new CollisionBox([new Rectangle(new Vector(0, 0), new Vector(5000, 5000))]);
+    target.collisionBox = new CollisionBox([new Rectangle(new Vector(6000, 0), new Vector(5000, 5000))]);
+    Object.setPrototypeOf(source, Section.prototype);
+    Object.setPrototypeOf(target, Section.prototype);
+    const edge = new LineEdge({} as never, {
+      associationList: [source, target],
+      sourceRectangleRate: new Vector(0.99, 0.5),
+      targetRectangleRate: new Vector(0.5, 0.01),
+    });
+    Settings.enableAutoEdgeWidth = true;
+    const { curve, width } = getLineEdgeVisualGeometry(edge, "bezier");
+    expect(width).toBe(50);
+    const middle = curve!.bezier.getPointByT(0.5);
+    const tangent = curve!.bezier.getPointByT(0.51).subtract(middle);
+    const normal = tangent.normalize().rotateDegrees(90);
+    expect(edge.isIntersectsWithLocation(middle.add(normal.multiply(width / 2 + 2)))).toBe(true);
+  });
+  it("does not hit hollow triangle whitespace after the visible line is clipped", () => {
+    const { edge } = setup();
+    edge.arrowType = "hollow-triangle";
+    const direction = edge.bodyLine.end.subtract(edge.bodyLine.start).normalize();
+    const pointInsideHollowArrow = edge.bodyLine.end.subtract(direction.multiply(15));
+    expect(edge.isIntersectsWithLocation(pointInsideHollowArrow)).toBe(false);
+  });
+  it("follows vertical polyline turns instead of the invisible straight line", () => {
+    const { edge } = setup();
+    setting.style("vertical");
+    const geometry = getLineEdgeVisualGeometry(edge, "vertical");
+    const first = geometry.segments[0];
+    const middle = first.midPoint();
+    expect(edge.isIntersectsWithLocation(middle)).toBe(true);
+    const bodyMiddle = edge.bodyLine.midPoint();
+    expect(edge.isIntersectsWithLocation(bodyMiddle.add(new Vector(0, 30)))).toBe(false);
+  });
+  it("hits shifted relation lines at their actual offset", () => {
+    const { edge } = setup();
+    setting.style("straight");
+    edge.shiftingIndex = 1;
+    const [start, end] = getLineEdgeVisualGeometry(edge, "straight").segments;
+    const offsetPoint = start.midPoint();
+    expect(edge.isIntersectsWithLocation(offsetPoint)).toBe(true);
+    expect(edge.isIntersectsWithLocation(edge.bodyLine.midPoint())).toBe(false);
+    expect(end.start.distance(edge.shiftingMidPoint)).toBeLessThan(0.001);
+  });
+  it("keeps dashed and double lines continuously hittable", () => {
+    const { edge } = setup();
+    for (const lineType of ["dashed", "double"]) {
+      edge.lineType = lineType;
+      const point = edge.bodyLine.midPoint();
+      expect(edge.isIntersectsWithLocation(point)).toBe(true);
+    }
+  });
+  it("updates the hit area when arrow and line types change in place", () => {
+    const { edge } = setup();
+    const before = edge.collisionBox;
+    edge.arrowType = "hollow-triangle";
+    const afterArrow = edge.collisionBox;
+    expect(afterArrow).not.toBe(before);
+    edge.lineType = "double";
+    expect(edge.collisionBox).not.toBe(afterArrow);
   });
 });

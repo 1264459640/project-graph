@@ -13,6 +13,7 @@ import { ConnectPoint } from "@/core/stage/stageObject/entity/ConnectPoint";
 import { SvgUtils } from "@/core/render/svg/SvgUtils";
 import { Renderer } from "@/core/render/canvas2d/renderer";
 import { EdgeRendererClass } from "@/core/render/canvas2d/entityRenderer/edge/EdgeRendererClass";
+import { getLineEdgeVisualGeometry } from "@/core/stage/stageObject/association/LineEdgeVisualGeometry";
 
 /**
  * 折线渲染器
@@ -166,179 +167,57 @@ export class VerticalPolyEdgeRenderer extends EdgeRendererClass {
   }
 
   public renderNormalState(edge: LineEdge): void {
-    // this.renderTest(edge);
-    // 直线绘制
-    if (edge.text.trim() === "") {
-      const verticalDirection = this.getVerticalDirection(edge);
-      if (verticalDirection.x === 0) {
-        // 左右偏离程度
-
-        const rate =
-          1 -
-          this.gaussianFunction(
-            edge.target.collisionBox.getRectangle().center.x - edge.source.collisionBox.getRectangle().center.x,
-          );
-        // 左右偏离距离 恒正
-        const distance = (rate * edge.target.collisionBox.getRectangle().size.x) / 2;
-        // 根据偏移距离计算附加高度  恒正
-        const h = (edge.target.collisionBox.getRectangle().size.x / 2) * (1 - rate);
-        // 终点
-        const p1 = new Vector(
-          edge.target.collisionBox.getRectangle().center.x +
-            distance *
-              (edge.source.collisionBox.getRectangle().center.x > edge.target.collisionBox.getRectangle().center.x
-                ? 1
-                : -1),
-          verticalDirection.y > 0
-            ? edge.target.collisionBox.getRectangle().top
-            : edge.target.collisionBox.getRectangle().bottom,
-        );
-        const length = (this.fixedLength + h) * (verticalDirection.y > 0 ? -1 : 1);
-        const p2 = p1.add(new Vector(0, length));
-
-        const p4 = new Vector(
-          edge.source.collisionBox.getRectangle().center.x,
-          verticalDirection.y > 0
-            ? edge.source.collisionBox.getRectangle().bottom
-            : edge.source.collisionBox.getRectangle().top,
-        );
-
-        const p3 = new Vector(p4.x, p2.y);
-        this.project.curveRenderer.renderSolidLineMultiple(
-          [
-            this.project.renderer.transformWorld2View(p1),
-            this.project.renderer.transformWorld2View(p2),
-            this.project.renderer.transformWorld2View(p3),
-            this.project.renderer.transformWorld2View(p4),
-          ],
-          new Color(204, 204, 204),
-          2 * this.project.camera.currentScale,
-        );
-
-        if (this.shouldRenderTargetArrow(edge)) {
-          this.project.edgeRenderer.renderArrowByType(
-            p1,
-            edge.bodyLine.start.clone(),
-            verticalDirection,
-            15,
-            edge.color,
-            edge.arrowType || "default",
-            2,
-          );
-        }
-      } else if (verticalDirection.y === 0) {
-        // 左右
-        const rate =
-          1 -
-          this.gaussianFunction(
-            edge.target.collisionBox.getRectangle().center.y - edge.source.collisionBox.getRectangle().center.y,
-          );
-        // 偏离距离 恒正
-        const distance = (rate * edge.target.collisionBox.getRectangle().size.y) / 2;
-        // 根据偏移距离计算附加高度
-        const h = (edge.target.collisionBox.getRectangle().size.y / 2) * (1 - rate);
-        // 终点
-        const p1 = new Vector(
-          verticalDirection.x > 0
-            ? edge.target.collisionBox.getRectangle().left
-            : edge.target.collisionBox.getRectangle().right,
-          edge.target.collisionBox.getRectangle().center.y +
-            distance *
-              (edge.source.collisionBox.getRectangle().center.y > edge.target.collisionBox.getRectangle().center.y
-                ? 1
-                : -1),
-        );
-        // length 是固定长度+h
-        const length = (this.fixedLength + h) * (verticalDirection.x > 0 ? -1 : 1);
-        const p2 = p1.add(new Vector(length, 0));
-
-        const p4 = new Vector(
-          verticalDirection.x > 0
-            ? edge.source.collisionBox.getRectangle().right
-            : edge.source.collisionBox.getRectangle().left,
-          edge.source.collisionBox.getRectangle().center.y,
-        );
-
-        const p3 = new Vector(p2.x, p4.y);
-
-        this.project.curveRenderer.renderSolidLineMultiple(
-          [
-            this.project.renderer.transformWorld2View(p1),
-            this.project.renderer.transformWorld2View(p2),
-            this.project.renderer.transformWorld2View(p3),
-            this.project.renderer.transformWorld2View(p4),
-          ],
-          new Color(204, 204, 204),
-          2 * this.project.camera.currentScale,
-        );
-
-        if (this.shouldRenderTargetArrow(edge)) {
-          this.project.edgeRenderer.renderArrowByType(
-            p1,
-            edge.bodyLine.start.clone(),
-            verticalDirection,
-            15,
-            edge.color,
-            edge.arrowType || "default",
-            2,
-          );
-        }
-      } else {
-        // 不会出现的情况
-      }
-
-      // 没有文字的边
-      // this.project.curveRenderer.renderSolidLine(
-      //  this.project.renderer.transformWorld2View(edge.bodyLine.start),
-      //  this.project.renderer.transformWorld2View(edge.bodyLine.end),
-      //   new Color(204, 204, 204),
-      //   2 * this.project.camera.currentScale,
-      // );
-    } else {
-      // 有文字的边
+    const geometry = getLineEdgeVisualGeometry(edge, "vertical");
+    if (edge.text.trim() !== "") {
       const midPoint = edge.bodyLine.midPoint();
-      const startHalf = new Line(edge.bodyLine.start, midPoint);
-      const endHalf = new Line(midPoint, edge.bodyLine.end);
       this.project.textRenderer.renderTextFromCenter(
         edge.text,
         this.project.renderer.transformWorld2View(midPoint),
         Renderer.FONT_SIZE * this.project.camera.currentScale,
       );
-      const edgeTextRectangle = edge.textRectangle;
-
-      this.project.curveRenderer.renderSolidLine(
-        this.project.renderer.transformWorld2View(edge.bodyLine.start),
-        this.project.renderer.transformWorld2View(edgeTextRectangle.getLineIntersectionPoint(startHalf)),
-        new Color(204, 204, 204),
-        2 * this.project.camera.currentScale,
-      );
-      this.project.curveRenderer.renderSolidLine(
-        this.project.renderer.transformWorld2View(edge.bodyLine.end),
-        this.project.renderer.transformWorld2View(edgeTextRectangle.getLineIntersectionPoint(endHalf)),
-        new Color(204, 204, 204),
-        2 * this.project.camera.currentScale,
-      );
-      // 画箭头
+      for (const segment of geometry.segments) {
+        this.project.curveRenderer.renderSolidLine(
+          this.project.renderer.transformWorld2View(segment.start),
+          this.project.renderer.transformWorld2View(segment.end),
+          new Color(204, 204, 204),
+          2 * this.project.camera.currentScale,
+        );
+      }
       if (this.shouldRenderTargetArrow(edge)) {
-        const size = 15;
-        const direction = edge.target.collisionBox
-          .getRectangle()
-          .getCenter()
-          .subtract(edge.source.collisionBox.getRectangle().getCenter())
-          .normalize();
-        const endPoint = edge.bodyLine.end.clone();
         this.project.edgeRenderer.renderArrowByType(
-          endPoint,
-          edge.bodyLine.start.clone(),
-          direction,
-          size,
+          geometry.arrowEnd,
+          geometry.arrowStart,
+          geometry.arrowDirection,
+          15,
           edge.color,
           edge.arrowType || "default",
           2,
         );
       }
+      return;
+    }
+    this.project.curveRenderer.renderSolidLineMultiple(
+      geometry.segments.flatMap((segment, index) => {
+        const start = this.project.renderer.transformWorld2View(segment.start);
+        const end = this.project.renderer.transformWorld2View(segment.end);
+        return index === 0 ? [start, end] : [end];
+      }),
+      new Color(204, 204, 204),
+      2 * this.project.camera.currentScale,
+    );
+    if (this.shouldRenderTargetArrow(edge)) {
+      this.project.edgeRenderer.renderArrowByType(
+        geometry.arrowEnd,
+        geometry.arrowStart,
+        geometry.arrowDirection,
+        15,
+        edge.color,
+        edge.arrowType || "default",
+        2,
+      );
     }
   }
+
   public renderShiftingState(edge: LineEdge): void {
     const shiftingMidPoint = edge.shiftingMidPoint;
     // 从source.Center到shiftingMidPoint的线

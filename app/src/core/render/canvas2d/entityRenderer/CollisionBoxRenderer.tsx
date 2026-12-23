@@ -4,6 +4,7 @@ import { Project, service } from "@/core/Project";
 import { Renderer } from "@/core/render/canvas2d/renderer";
 import { CollisionBox } from "@/core/stage/stageObject/collisionBox/collisionBox";
 import { Settings } from "@/core/service/Settings";
+import { HitStroke } from "@/core/stage/stageObject/collisionBox/HitStroke";
 
 /**
  * 碰撞箱渲染器
@@ -48,6 +49,35 @@ export class CollisionBoxRenderer {
   }
 
   render(collideBox: CollisionBox, color: Color, dashed: boolean = false) {
+    if (collideBox.shapes.length > 0 && collideBox.shapes.every((shape) => shape instanceof HitStroke)) {
+      const ctx = this.project.canvas.ctx;
+      ctx.save();
+      ctx.beginPath();
+      for (const stroke of collideBox.shapes as HitStroke[]) {
+        let previousEnd: Vector | undefined;
+        for (const line of stroke.segments) {
+          const start = this.project.renderer.transformWorld2View(line.start);
+          const end = this.project.renderer.transformWorld2View(line.end);
+          if (!previousEnd || previousEnd.x !== start.x || previousEnd.y !== start.y) {
+            ctx.moveTo(start.x, start.y);
+          }
+          ctx.lineTo(end.x, end.y);
+          previousEnd = end;
+        }
+        const strokeWidth =
+          Math.max(8, (stroke.radius - stroke.mouseTolerance) * 2 * this.project.camera.currentScale) *
+          this.dynamicScale;
+        ctx.lineWidth = Math.max(ctx.lineWidth, strokeWidth);
+      }
+      if (ctx.lineWidth === 0) ctx.lineWidth = 8 * this.dynamicScale;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.strokeStyle = color.toString();
+      ctx.setLineDash(dashed ? [5 * this.dynamicScale, 5 * this.dynamicScale] : []);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
     if (collideBox.shapes.length > 0 && collideBox.shapes.every((shape) => shape instanceof Line)) {
       const ctx = this.project.canvas.ctx;
       ctx.save();
