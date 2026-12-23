@@ -249,6 +249,7 @@ export class CollaborationService implements Service {
   private sessionToken: string | null = null;
   private attachmentSync: Promise<void> = Promise.resolve();
   private readonly syncedAttachments = new Map<string, Blob>();
+  private readonly pendingAttachmentDownloads = new Map<string, Promise<void>>();
 
   constructor(private readonly project: Project) {
     this.localSaveQueue = new LocalSaveQueue({
@@ -771,23 +772,42 @@ export class CollaborationService implements Service {
     return next;
   }
 
+  async waitForPendingAttachments(): Promise<void> {
+    while (this.pendingAttachmentDownloads.size > 0) {
+      await Promise.allSettled([...this.pendingAttachmentDownloads.values()]);
+    }
+  }
+
   private async downloadAttachments(attachmentIds: Iterable<string>) {
     if (!this.roomId || !this.sessionToken) return;
-    await Promise.all(
-      [...new Set(attachmentIds)]
-        .filter((attachmentId) => !this.project.attachments.has(attachmentId))
-        .map(async (attachmentId) => {
-          const blob = await downloadCollabAttachment(this.sessionToken!, this.roomId!, attachmentId);
-          this.project.attachments.set(attachmentId, blob);
-          this.syncedAttachments.set(attachmentId, blob);
-          for (const object of this.project.stage) {
-            const candidate = object as unknown as { attachmentId?: unknown; ensureLoaded?: () => void };
-            if (candidate.attachmentId === attachmentId && typeof candidate.ensureLoaded === "function") {
-              candidate.ensureLoaded();
-            }
+    const roomId = this.roomId;
+    const sessionToken = this.sessionToken;
+    const tasks: Promise<void>[] = [];
+    for (const attachmentId of new Set(attachmentIds)) {
+      if (this.project.attachments.has(attachmentId)) continue;
+      const existing = this.pendingAttachmentDownloads.get(attachmentId);
+      if (existing) {
+        tasks.push(existing);
+        continue;
+      }
+      const task = (async () => {
+        const blob = await downloadCollabAttachment(sessionToken, roomId, attachmentId);
+        this.project.attachments.set(attachmentId, blob);
+        this.syncedAttachments.set(attachmentId, blob);
+        for (const object of this.project.stage) {
+          const candidate = object as unknown as { attachmentId?: unknown; ensureLoaded?: () => void };
+          if (candidate.attachmentId === attachmentId && typeof candidate.ensureLoaded === "function") {
+            candidate.ensureLoaded();
           }
-        }),
-    );
+        }
+      })().finally(() => {
+        this.pendingAttachmentDownloads.delete(attachmentId);
+      });
+      this.pendingAttachmentDownloads.set(attachmentId, task);
+      tasks.push(task);
+    }
+    if (tasks.length === 0) return;
+    await Promise.all(tasks);
     this.project.loop();
     this.scheduleLocalSave();
   }
@@ -1875,88 +1895,122 @@ export class CollaborationService implements Service {
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
     const serverBase = await prepareCollabServerBase();
     const joined = await joinCollabRoom(session.token, { roomId: binding.roomId });
-    this.resetRoomRuntimeState();
-    this.roomId = joined.roomId;
-    this.inviteCode = joined.inviteCode;
-    this.version = joined.version;
-    this.members = joined.members;
-    this.role = joined.you.role;
-    this.userId = session.user.id;
-    this.sessionToken = session.token;
-    this.baseTags = [...joined.tags];
-    this.baseReferences = structuredClone(joined.references);
-    this.room = {
-      roomId: joined.roomId,
-      roomCode: joined.roomCode,
-      title: joined.title,
-      description: joined.description,
-      ownerId: joined.ownerId,
-      listed: joined.listed,
-      inviteRequired: joined.inviteRequired,
-      requiresPassword: joined.requiresPassword,
-      defaultRole: joined.defaultRole,
-      editPolicy: joined.editPolicy,
-      version: joined.version,
-      memberCount: joined.members.length,
-      createdAt: joined.createdAt,
-      updatedAt: joined.updatedAt,
-    };
-    this.editRequests = joined.editRequests ?? [];
-    this.chats = [];
-    await this.bindRoomMetadata(joined.roomId, joined.roomCode);
-
-    const checkpoint = await CollabCheckpointStore.load(session.user.id, serverBase, joined.roomId);
-    const localMap = this.snapshotMap();
-    await this.queueAttachmentSync();
-    if (!checkpoint) {
-      this.conflicts = diffStageMapsAsConflicts(localMap, joined.stage);
-      if (!deepEqual(this.project.tags, joined.tags)) {
-        this.conflicts.push({
-          key: "tags",
-          entityId: null,
-          entityType: "tags",
-          path: "tags",
-          kind: "modified",
-          baseValue: undefined,
-          localValue: [...this.project.tags],
-          serverValue: [...joined.tags],
-        });
-      }
-      if (!deepEqual(this.project.references, joined.references)) {
-        this.conflicts.push({
-          key: "references",
-          entityId: null,
-          entityType: "references",
-          path: "references",
-          kind: "modified",
-          baseValue: undefined,
-          localValue: structuredClone(this.project.references),
-          serverValue: structuredClone(joined.references),
-        });
-      }
-      this.ackMap = cloneStageMap(joined.stage);
+    this.deferLocalSaveForAttachments = true;
+    try {
+      this.resetRoomRuntimeState();
+      this.roomId = joined.roomId;
+      this.inviteCode = joined.inviteCode;
       this.version = joined.version;
-      const view = cloneStageMap(joined.stage);
-      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
-      const props = this.viewCanvasProps();
-      this.applyStageMap(view, props.tags, props.references, false);
-      this.dirty = false;
-      this.emitConflicts();
-      toast.message("本机没有该房间的同步基准，已进入二方差异模式，请逐项确认");
-    } else if (checkpoint.baseVersion === joined.version) {
-      const baseTags = checkpoint.baseTags ?? joined.tags;
-      const baseReferences = checkpoint.baseReferences ?? joined.references;
-      const tagsChanged = !deepEqual(baseTags, this.project.tags);
-      const referencesChanged = !deepEqual(baseReferences, this.project.references);
-      if (tagsChanged || referencesChanged) {
+      this.members = joined.members;
+      this.role = joined.you.role;
+      this.userId = session.user.id;
+      this.sessionToken = session.token;
+      this.baseTags = [...joined.tags];
+      this.baseReferences = structuredClone(joined.references);
+      this.room = {
+        roomId: joined.roomId,
+        roomCode: joined.roomCode,
+        title: joined.title,
+        description: joined.description,
+        ownerId: joined.ownerId,
+        listed: joined.listed,
+        inviteRequired: joined.inviteRequired,
+        requiresPassword: joined.requiresPassword,
+        defaultRole: joined.defaultRole,
+        editPolicy: joined.editPolicy,
+        version: joined.version,
+        memberCount: joined.members.length,
+        createdAt: joined.createdAt,
+        updatedAt: joined.updatedAt,
+      };
+      this.editRequests = joined.editRequests ?? [];
+      this.chats = [];
+      await this.bindRoomMetadata(joined.roomId, joined.roomCode);
+
+      const checkpoint = await CollabCheckpointStore.load(session.user.id, serverBase, joined.roomId);
+      const localMap = this.snapshotMap();
+      await this.queueAttachmentSync();
+      if (!checkpoint) {
+        this.conflicts = diffStageMapsAsConflicts(localMap, joined.stage);
+        if (!deepEqual(this.project.tags, joined.tags)) {
+          this.conflicts.push({
+            key: "tags",
+            entityId: null,
+            entityType: "tags",
+            path: "tags",
+            kind: "modified",
+            baseValue: undefined,
+            localValue: [...this.project.tags],
+            serverValue: [...joined.tags],
+          });
+        }
+        if (!deepEqual(this.project.references, joined.references)) {
+          this.conflicts.push({
+            key: "references",
+            entityId: null,
+            entityType: "references",
+            path: "references",
+            kind: "modified",
+            baseValue: undefined,
+            localValue: structuredClone(this.project.references),
+            serverValue: structuredClone(joined.references),
+          });
+        }
+        this.ackMap = cloneStageMap(joined.stage);
+        this.version = joined.version;
+        const view = cloneStageMap(joined.stage);
+        for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+        const props = this.viewCanvasProps();
+        this.applyStageMap(view, props.tags, props.references, false);
+        this.dirty = false;
+        this.emitConflicts();
+        toast.message("本机没有该房间的同步基准，已进入二方差异模式，请逐项确认");
+      } else if (checkpoint.baseVersion === joined.version) {
+        const baseTags = checkpoint.baseTags ?? joined.tags;
+        const baseReferences = checkpoint.baseReferences ?? joined.references;
+        const tagsChanged = !deepEqual(baseTags, this.project.tags);
+        const referencesChanged = !deepEqual(baseReferences, this.project.references);
+        if (tagsChanged || referencesChanged) {
+          const result = await reconcileCollabRoom(session.token, joined.roomId, {
+            baseVersion: checkpoint.baseVersion,
+            base: checkpoint.baseMap,
+            local: localMap,
+            sessionId: null,
+            baseTags,
+            localTags: [...this.project.tags],
+            baseReferences,
+            localReferences: structuredClone(this.project.references),
+          });
+          this.ackMap = cloneStageMap(result.stage);
+          this.version = result.version;
+          this.baseTags = [...result.tags];
+          this.baseReferences = structuredClone(result.references);
+          this.conflicts = result.conflicts;
+          const view = cloneStageMap(result.stage);
+          for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+          const props = this.viewCanvasProps();
+          this.applyStageMap(view, props.tags, props.references, false);
+          this.dirty = false;
+          this.emitConflicts();
+          if (this.conflicts.length > 0) {
+            toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
+          }
+        } else {
+          this.ackMap = cloneStageMap(joined.stage);
+          this.version = joined.version;
+          this.conflicts = checkpoint.conflicts ?? [];
+          this.dirty = changedStagePaths(this.ackMap, localMap).length > 0;
+          this.emitConflicts();
+        }
+      } else {
         const result = await reconcileCollabRoom(session.token, joined.roomId, {
           baseVersion: checkpoint.baseVersion,
           base: checkpoint.baseMap,
           local: localMap,
           sessionId: null,
-          baseTags,
+          baseTags: checkpoint.baseTags ?? joined.tags,
           localTags: [...this.project.tags],
-          baseReferences,
+          baseReferences: checkpoint.baseReferences ?? joined.references,
           localReferences: structuredClone(this.project.references),
         });
         this.ackMap = cloneStageMap(result.stage);
@@ -1973,50 +2027,22 @@ export class CollaborationService implements Service {
         if (this.conflicts.length > 0) {
           toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
         }
-      } else {
-        this.ackMap = cloneStageMap(joined.stage);
-        this.version = joined.version;
-        this.conflicts = checkpoint.conflicts ?? [];
-        this.dirty = changedStagePaths(this.ackMap, localMap).length > 0;
-        this.emitConflicts();
       }
-    } else {
-      const result = await reconcileCollabRoom(session.token, joined.roomId, {
-        baseVersion: checkpoint.baseVersion,
-        base: checkpoint.baseMap,
-        local: localMap,
-        sessionId: null,
-        baseTags: checkpoint.baseTags ?? joined.tags,
-        localTags: [...this.project.tags],
-        baseReferences: checkpoint.baseReferences ?? joined.references,
-        localReferences: structuredClone(this.project.references),
-      });
-      this.ackMap = cloneStageMap(result.stage);
-      this.version = result.version;
-      this.baseTags = [...result.tags];
-      this.baseReferences = structuredClone(result.references);
-      this.conflicts = result.conflicts;
-      const view = cloneStageMap(result.stage);
-      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
-      const props = this.viewCanvasProps();
-      this.applyStageMap(view, props.tags, props.references, false);
-      this.dirty = false;
-      this.emitConflicts();
-      if (this.conflicts.length > 0) {
-        toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
-      }
-    }
 
-    const attachments = await listCollabAttachments(session.token, joined.roomId);
-    await this.downloadAttachments([
-      ...this.attachmentIdsInStage(joined.stage),
-      ...attachments.map((attachment) => attachment.attachmentId),
-    ]);
-    await this.connectWs(session.token, joined.roomId);
-    if (this.dirty) this.flushIfDirty();
-    this.emitState();
-    this.emitChats();
-    this.persistCheckpoint();
+      const attachments = await listCollabAttachments(session.token, joined.roomId);
+      await this.downloadAttachments([
+        ...this.attachmentIdsInStage(joined.stage),
+        ...attachments.map((attachment) => attachment.attachmentId),
+      ]);
+      await this.connectWs(session.token, joined.roomId);
+      if (this.dirty) this.flushIfDirty();
+      this.emitState();
+      this.emitChats();
+      this.persistCheckpoint();
+      await this.saveLocalProjectNow();
+    } finally {
+      this.deferLocalSaveForAttachments = false;
+    }
   }
 
   private async onLocalCommit() {
