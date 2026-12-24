@@ -117,13 +117,13 @@ globalMenu:
         B --> C
         C --> D
       generateNodeMermaidByText: 根據mermaid文本生成框嵌套網狀結構
-      generateNodeMermaidByTextDescription: 支持graph TD格式的mermaid文本，可自動識別Section並創建嵌套結構
+      generateNodeMermaidByTextDescription: 支持 flowchart/graph 方向聲明、顯式 subgraph 嵌套、鏈式連線、標籤與線型
       generateNodeMermaidByTextPlaceholder: |
-        graph TD;
-          A[Section A] --> B[Section B];
-          A --> C[普通節點];
-          B --> D[另一個節點];
-        ;
+        flowchart TD
+          subgraph groupA["分組 A"]
+            A[入口] --> B[處理]
+          end
+          B -->|完成| C[普通節點]
   settings:
     title: 設置
     appearance: 個性化
