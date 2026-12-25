@@ -48,6 +48,64 @@ export function diffStageMap(left: StageMapDoc, right: StageMapDoc): Delta | und
   return diffPatcher.diff(left, right);
 }
 
+function sameStageValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((item, index) => sameStageValue(item, right[index]));
+  }
+  if (isPlainObject(left) && isPlainObject(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    return (
+      leftKeys.length === rightKeys.length &&
+      leftKeys.every((key) => key in right && sameStageValue(left[key], right[key]))
+    );
+  }
+  return false;
+}
+
+export type StageMapApplyPlan = {
+  added: string[];
+  changed: string[];
+  removed: string[];
+  orderChanged: boolean;
+  stageChanged: boolean;
+};
+
+export function planStageMapApply(
+  prevApplied: StageMapDoc,
+  doc: StageMapDoc,
+  currentUuids: Iterable<string>,
+): StageMapApplyPlan {
+  const current = new Set(currentUuids);
+  const added: string[] = [];
+  const changed: string[] = [];
+  const removed: string[] = [];
+  for (const uuid of doc.order) {
+    const next = doc.objects[uuid];
+    if (next === undefined) continue;
+    if (!current.has(uuid)) {
+      added.push(uuid);
+      continue;
+    }
+    const prev = prevApplied.objects[uuid];
+    if (prev !== undefined && !sameStageValue(prev, next)) {
+      changed.push(uuid);
+    }
+  }
+  for (const uuid of current) {
+    if (!(uuid in doc.objects)) removed.push(uuid);
+  }
+  const orderChanged = !sameStageValue(prevApplied.order, doc.order);
+  return {
+    added,
+    changed,
+    removed,
+    orderChanged,
+    stageChanged: added.length > 0 || changed.length > 0 || removed.length > 0 || orderChanged,
+  };
+}
+
 export function patchStageMap(doc: StageMapDoc, delta: unknown): StageMapDoc {
   const next = cloneStageMap(doc);
   const patched = diffPatcher.patch(next, delta as Delta) as StageMapDoc;

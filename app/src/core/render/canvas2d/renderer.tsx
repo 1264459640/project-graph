@@ -102,6 +102,7 @@ export class Renderer {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   private renderViewElements(_viewRectangle: Rectangle) {
+    this.renderRemoteMovePreviews();
     this.renderRemoteViewports();
     this.renderRemoteCursors();
     this.project.keyBindHintEngine.update();
@@ -111,16 +112,56 @@ export class Renderer {
     this.renderDebugDetails();
   }
 
+  private renderRemoteMovePreviews() {
+    if (!this.project.collaboration?.isActive) return;
+    const previews = this.project.collaboration.getRemoteMovePreviews();
+    if (previews.length === 0) return;
+    const ctx = this.project.canvas.ctx;
+    for (const preview of previews) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      for (const item of preview.items) {
+        minX = Math.min(minX, item.x);
+        minY = Math.min(minY, item.y);
+        this.drawWorldRect(
+          new Rectangle(new Vector(item.x, item.y), new Vector(item.width, item.height)),
+          preview.color,
+          true,
+          0.12,
+        );
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) continue;
+      const labelView = this.transformWorld2View(new Vector(minX, minY));
+      if (labelView.x < -200 || labelView.y < 20 || labelView.x > this.w + 200 || labelView.y > this.h + 40) continue;
+      const label = i18next.t("collaboration.moving", {
+        ns: "renderer",
+        name: preview.name,
+        defaultValue: `${preview.name} 正在移动`,
+      });
+      ctx.save();
+      ctx.font = "12px sans-serif";
+      ctx.textBaseline = "middle";
+      const width = ctx.measureText(label).width + 12;
+      ctx.fillStyle = preview.color;
+      ctx.fillRect(labelView.x, labelView.y - 20, width, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, labelView.x + 6, labelView.y - 11);
+      ctx.restore();
+    }
+  }
+
   private renderRemoteViewports() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const viewports = this.project.collaboration.getRemoteViewports();
     if (viewports.length === 0) return;
     const ctx = this.project.canvas.ctx;
     const margin = 80;
     for (const viewport of viewports) {
       const scale = Math.max(viewport.scale > 0 ? viewport.scale : 1, 0.0001);
-      const halfW = Math.min(this.w / 2 / scale, 10_000_000);
-      const halfH = Math.min(this.h / 2 / scale, 10_000_000);
+      const sourceWidth = viewport.width && viewport.width > 0 ? viewport.width : this.w;
+      const sourceHeight = viewport.height && viewport.height > 0 ? viewport.height : this.h;
+      const halfW = Math.min(sourceWidth / 2 / scale, 10_000_000);
+      const halfH = Math.min(sourceHeight / 2 / scale, 10_000_000);
       const topLeft = this.transformWorld2View(new Vector(viewport.x - halfW, viewport.y - halfH));
       const bottomRight = this.transformWorld2View(new Vector(viewport.x + halfW, viewport.y + halfH));
       const rawX = Math.min(topLeft.x, bottomRight.x);
@@ -158,7 +199,7 @@ export class Renderer {
   }
 
   private renderRemoteCursors() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const cursors = this.project.collaboration.getRemoteCursors();
     const cursorChats = this.project.collaboration.getRemoteCursorChats();
     if (cursors.length === 0 && cursorChats.length === 0) return;
@@ -262,7 +303,7 @@ export class Renderer {
   }
 
   private renderCollabOverlays() {
-    if (!this.project.collaboration.isActive) return;
+    if (!this.project.collaboration?.isActive) return;
     const locks = this.project.collaboration
       .getLocks()
       .filter((lock) => lock.sessionId !== this.project.collaboration.currentSessionId);

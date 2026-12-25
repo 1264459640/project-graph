@@ -1237,6 +1237,8 @@ renderer:
   rectangleSelect:
     intersect: Seleksi Tabrakan
     contain: Seleksi Penuh
+  collaboration:
+    moving: "{{name}} sedang bergerak"
 
 effects:
   CircleChangeRadiusEffect:

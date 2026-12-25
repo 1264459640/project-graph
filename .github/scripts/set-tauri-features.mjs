@@ -1,5 +1,3 @@
-/* eslint-disable */
-
 import { readFileSync, writeFileSync } from "fs";
 
 const features = process.argv[2].split(",");

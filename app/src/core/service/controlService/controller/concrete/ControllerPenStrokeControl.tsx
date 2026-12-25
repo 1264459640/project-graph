@@ -33,6 +33,9 @@ export class ControllerPenStrokeControlClass extends ControllerClass {
   };
 
   public mousemove: (event: MouseEvent) => void = (event) => {
+    if (this.project.collaboration?.isReadOnlyCollaborator) {
+      return;
+    }
     if (Settings.mouseLeftMode === "selectAndMove") {
       // 检查鼠标是否悬浮在笔迹上
       const location = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));

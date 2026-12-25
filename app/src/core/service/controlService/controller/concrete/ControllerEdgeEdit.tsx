@@ -24,6 +24,9 @@ export class ControllerEdgeEditClass extends ControllerClass {
     if (this.project.controller.camera.isPreGrabbingWhenSpace) {
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     const firstHoverEdge = this.project.mouseInteraction.firstHoverEdge;
     const firstHoverMultiTargetEdge = this.project.mouseInteraction.firstHoverMultiTargetEdge;
     if (!(firstHoverEdge || firstHoverMultiTargetEdge)) {
@@ -42,6 +45,9 @@ export class ControllerEdgeEditClass extends ControllerClass {
 
   keydown = (event: KeyboardEvent) => {
     if (event.key === "Enter") {
+      if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+        return;
+      }
       const selectedEdges = [
         ...this.project.stageManager.getLineEdges(),
         ...this.project.stageManager.getArcEdges(),

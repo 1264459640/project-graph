@@ -16,11 +16,16 @@ const ownershipHelperPath = fileURLToPath(
 );
 const temporaryDirectories: string[] = [];
 
+function spawnPnpm(args: string[], options: Parameters<typeof spawnSync>[2]) {
+  if (process.platform !== "win32") return spawnSync("pnpm", args, options);
+  const command = ["pnpm.cmd", ...args.map((arg) => `"${arg}"`)].join(" ");
+  return spawnSync(command, { ...options, shell: true });
+}
+
 function materializeProductionRuntime(version: string): string {
   const outputDirectory = mkdtempSync(join(tmpdir(), "project-graph-production-cli-"));
   temporaryDirectories.push(outputDirectory);
-  const result = spawnSync(
-    "pnpm",
+  const result = spawnPnpm(
     ["--silent", "--filter", "@graphif/project-graph", "materialize:cli", "--outDir", outputDirectory],
     {
       cwd: repositoryRoot,
@@ -65,8 +70,7 @@ describe("Project Graph production CLI runtime", () => {
     const sentinelPath = join(outputDirectory, "keep.txt");
     writeFileSync(sentinelPath, "keep");
 
-    const result = spawnSync(
-      "pnpm",
+    const result = spawnPnpm(
       ["--silent", "--filter", "@graphif/project-graph", "materialize:cli", "--outDir", outputDirectory],
       {
         cwd: repositoryRoot,
@@ -150,7 +154,7 @@ describe("Project Graph production CLI runtime", () => {
 
   it("reuses the real child-process contract suite", () => {
     const entryPath = materializeProductionRuntime("3.2.1");
-    const result = spawnSync("pnpm", ["exec", "vitest", "run", "app/src/cli/ProjectGraphCli.test.ts"], {
+    const result = spawnPnpm(["exec", "vitest", "run", "app/src/cli/ProjectGraphCli.test.ts"], {
       cwd: repositoryRoot,
       encoding: "utf8",
       env: {

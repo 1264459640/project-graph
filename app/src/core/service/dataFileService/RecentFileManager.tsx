@@ -1,6 +1,7 @@
 import { createStore } from "@/utils/store";
 import { exists } from "@tauri-apps/plugin-fs";
 import { Store } from "@tauri-apps/plugin-store";
+import { toast } from "sonner";
 import { URI } from "vscode-uri";
 
 /**
@@ -121,18 +122,19 @@ export namespace RecentFileManager {
 
     // 是否存在文件丢失情况
     let isFileLost = false;
+    let hasCheckError = false;
 
     for (const file of recentFiles) {
       try {
-        const isExists = await exists(file.uri.toString());
+        const isExists = file.uri.scheme === "file" ? await exists(file.uri.fsPath) : false;
         if (isExists) {
           recentFilesValid.push(file); // 存在则保留
         } else {
           isFileLost = true;
         }
-      } catch (e) {
-        console.error("无法检测文件是否存在：", file.uri.toString());
-        console.error(e);
+      } catch {
+        hasCheckError = true;
+        recentFilesValid.push(file);
       }
     }
     if (isFileLost) {
@@ -140,6 +142,10 @@ export namespace RecentFileManager {
         "recentFiles",
         recentFilesValid.map((f) => ({ ...f, uri: f.uri.toString() })),
       ); // 更新存储
+      await store.save();
+    }
+    if (hasCheckError) {
+      toast.error("部分最近文件无法检查，已暂时保留");
     }
   }
 

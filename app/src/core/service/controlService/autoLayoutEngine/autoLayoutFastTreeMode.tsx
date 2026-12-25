@@ -612,6 +612,9 @@ export class AutoLayoutFastTree {
    * @param rootNode
    */
   public autoLayoutFastTreeMode(rootNode: ConnectableEntity) {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     // 树形结构的根节点 矩形左上角位置固定不动
     const rootLeftTopLocation = rootNode.collisionBox.getRectangle().leftTop.clone();
 

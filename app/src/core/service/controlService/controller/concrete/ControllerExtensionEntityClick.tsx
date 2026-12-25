@@ -18,6 +18,7 @@ export class ControllerExtensionEntityClickClass extends ControllerClass {
     const clickedEntity = this.project.stageManager.findEntityByLocation(pressLocation);
 
     if (!(clickedEntity instanceof ExtensionEntity)) return;
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) return;
 
     const handler = extensionObjectRegistry.getClickHandler(clickedEntity.extensionId, clickedEntity.typeName);
     if (!handler) return;

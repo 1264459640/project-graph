@@ -105,9 +105,7 @@ export class AutoAlign {
     const dx = this.getGridSnapDeltaX(selectionRect);
     const dy = this.getGridSnapDeltaY(selectionRect);
     if (dx === 0 && dy === 0) return;
-    for (const entity of selectedEntities) {
-      entity.move(new Vector(dx, dy));
-    }
+    this.project.entityMoveManager.moveEntities(selectedEntities, new Vector(dx, dy), false);
   }
 
   /**
@@ -164,9 +162,7 @@ export class AutoAlign {
     const moveTargetRectangle = selectionRect.clone();
     moveTargetRectangle.location.x += xMoveDiff;
     moveTargetRectangle.location.y += yMoveDiff;
-    for (const entity of selectedEntities) {
-      entity.move(new Vector(xMoveDiff, yMoveDiff));
-    }
+    this.project.entityMoveManager.moveEntities(selectedEntities, new Vector(xMoveDiff, yMoveDiff), false);
     for (const targetRectangle of xTargetRectangles.concat(yTargetRectangles)) {
       this._addAlignEffectByRect(moveTargetRectangle, targetRectangle);
     }
@@ -251,19 +247,19 @@ export class AutoAlign {
       // 根据实体左边缘对齐
       if (leftMod < 50 - leftMod) {
         // 向左
-        selectedEntity.move(new Vector(-leftMod, 0));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(-leftMod, 0), false);
       } else {
         // 向右
-        selectedEntity.move(new Vector(50 - leftMod, 0));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(50 - leftMod, 0), false);
       }
     } else {
       // 根据右边缘对齐
       if (rightMode < 50 - rightMode) {
         // 向左
-        selectedEntity.move(new Vector(-rightMode, 0));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(-rightMode, 0), false);
       } else {
         // 向右
-        selectedEntity.move(new Vector(50 - rightMode, 0));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(50 - rightMode, 0), false);
       }
     }
   }
@@ -277,19 +273,19 @@ export class AutoAlign {
       // 根据实体左边缘对齐
       if (topMod < 50 - topMod) {
         // 向左
-        selectedEntity.move(new Vector(0, -topMod));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(0, -topMod), false);
       } else {
         // 向右
-        selectedEntity.move(new Vector(0, 50 - topMod));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(0, 50 - topMod), false);
       }
     } else {
       // 根据右边缘对齐
       if (bottomMode < 50 - bottomMode) {
         // 向左
-        selectedEntity.move(new Vector(0, -bottomMode));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(0, -bottomMode), false);
       } else {
         // 向右
-        selectedEntity.move(new Vector(0, 50 - bottomMode));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(0, 50 - bottomMode), false);
       }
     }
   }
@@ -382,7 +378,7 @@ export class AutoAlign {
     const minDistance = ArrayFunctions.getMinAbsValue(distanceList);
     if (Math.abs(minDistance) < 25) {
       if (!isPreAlign) {
-        selectedEntity.move(new Vector(minDistance, 0));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(minDistance, 0), false);
       }
       // 添加特效
       this._addAlignEffect(selectedEntity, otherEntity);
@@ -403,7 +399,7 @@ export class AutoAlign {
     const minDistance = ArrayFunctions.getMinAbsValue(distanceList);
     if (Math.abs(minDistance) < 25) {
       if (!isPreAlign) {
-        selectedEntity.move(new Vector(0, minDistance));
+        this.project.entityMoveManager.moveEntities([selectedEntity], new Vector(0, minDistance), false);
       }
       // 添加特效
       this._addAlignEffect(selectedEntity, otherEntity);

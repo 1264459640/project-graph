@@ -13,6 +13,9 @@ export class ControllerEntityResizeClass extends ControllerClass {
     if (!(event.button == 0)) {
       return;
     }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return;
+    }
     // 检查是否有选中的物体
     const selectedEntities = this.project.stageManager.getSelectedEntities();
     if (selectedEntities.length === 0) {

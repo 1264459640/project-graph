@@ -1265,10 +1265,10 @@ settings:
       开启后，选中物体的碰撞箱边框粗细会根据缩放自动调整。
       关闭后，所有连线将使用固定粗细。
   showKeyBindHint:
-    title: 按下快捷键修饰键后显示匹配的快捷键提示
+    title: 显示快捷键提示
     description: |
-      开启后，当按下 Ctrl/Alt/Shift/Win（Windows）或 ⌘/⌥/⇧/⌃（Mac）等修饰键时，会显示匹配的快捷键提示。
-      按住修饰键不放可查看第一页快捷键，松开后再次按下可翻页查看更多。
+      按住修饰键时显示当前可用的匹配快捷键；选中节点或连线时，持续显示可顺序按下的快捷键操作。
+      快捷键按使用频率排序，按下前缀后继续显示后续操作，无后续操作时隐藏。
   showEditModeHint:
     title: 文本节点编辑模式提示
     description: |
@@ -1283,6 +1283,8 @@ renderer:
   rectangleSelect:
     intersect: 碰撞框选
     contain: 完全覆盖框选
+  collaboration:
+    moving: "{{name}} 正在移动"
 
 effects:
   CircleChangeRadiusEffect:

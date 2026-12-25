@@ -62,7 +62,7 @@ Rust 主要负责本地文件等系统能力；绝大部分业务逻辑在前端
 
 具体工作流见 `.agents/skills/`：
 
-- `type-check` — TypeScript 类型检查（**改代码后用这个，不要 build**）
+- `type-check` — TypeScript 类型检查（功能分支改代码后用这个验证，不要 build；主线发布构建除外）
 - `canvas-assistant` — 画布助手接口、画笔/思维导图与协作房间操作流程
 - `create-keybind` — 新增/修改快捷键
 - `create-setting-item` — 新增/修改设置项
@@ -106,13 +106,14 @@ Rust 主要负责本地文件等系统能力；绝大部分业务逻辑在前端
 - 测试：`pnpm test`（vitest）
 - 类型检查：**使用 `type-check` skill**（`pnpm --filter @graphif/project-graph type-check`）
 
-**禁止** Agent 运行 `build` / `build:ci` / `build:no-tauri` / `tauri build` 等构建命令。验证改动用 type-check（及必要的 lint/test），不要 build。
+- 功能/修复等非主线分支只做验证（`type-check` 及必要的 lint/test），禁止运行 `build` / `build:ci` / `build:no-tauri` / `tauri build` 等构建命令，避免把与主题无关的构建产物或发布内容带入功能分支。
+- 回到客户端发布主线 `lrss3-dev` 完成主线更新后，允许并需要运行构建命令打包对应版本并发布到服务器下载列表；构建前先确认当前分支是 `lrss3-dev`，构建产物不要提交到仓库。
 
 ## Agent constraints
 
 - **依赖 API / 用法**：禁止用 shell 在 `node_modules` 里搜索、翻源码或类型定义。需要了解第三方库时，读取该项目的官方文档（优先 `llms.txt`，例如 `https://<pkg-docs>/llms.txt`），或使用已有 skill；不要 `grep` / `find` / `cat` `node_modules/**`。
 - **实现方式**：禁止用 `python`、`python3`、`node -e`、`node --eval`、内联 shell 脚本等做文本处理或批量改文件。应直接用读/写/编辑文件的工具（Read / Write / Edit 等）完成；需要多文件改动时逐个编辑，不要写临时脚本。
-- **构建**：禁止 build（见上）；验证用 type-check skill。
+- **构建**：非主线分支禁止 build（见上），验证用 type-check skill；主线 `lrss3-dev` 发布版本时允许并需要 build。
 
 ## Commit Message
 

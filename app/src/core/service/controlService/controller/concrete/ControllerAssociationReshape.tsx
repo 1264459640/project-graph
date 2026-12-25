@@ -23,6 +23,9 @@ export class ControllerAssociationReshapeClass extends ControllerClass {
         ? this.project.controller.pressingKeySet.has("meta")
         : this.project.controller.pressingKeySet.has("control"))
     ) {
+      if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+        return;
+      }
       const location = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));
       const hoverNode = this.project.stageManager.findTextNodeByLocation(location);
       if (hoverNode !== null) {
@@ -50,6 +53,9 @@ export class ControllerAssociationReshapeClass extends ControllerClass {
       return;
     }
     if (this.project.controller.camera.isPreGrabbingWhenSpace) {
+      return;
+    }
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
       return;
     }
     const pressWorldLocation = this.project.renderer.transformView2World(new Vector(event.clientX, event.clientY));

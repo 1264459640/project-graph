@@ -1060,7 +1060,13 @@ process.stdout.write(JSON.stringify({ status: "error", code: "PROJECT_LOAD_FAILE
         stderr: "",
       });
       const result = await runCliAsyncWithEnvironment(
-        { HOME: settingsHome, COREPACK_HOME: process.env.COREPACK_HOME ?? join(homedir(), ".cache/node/corepack") },
+        {
+          HOME: settingsHome,
+          USERPROFILE: settingsHome,
+          APPDATA: join(settingsHome, "AppData", "Roaming"),
+          XDG_DATA_HOME: join(settingsHome, ".local", "share"),
+          COREPACK_HOME: process.env.COREPACK_HOME ?? join(homedir(), ".cache/node/corepack"),
+        },
         "tool",
         "invoke",
         "recognize_image",
@@ -1717,7 +1723,7 @@ process.stdout.write(JSON.stringify({ status: "error", code: "PROJECT_LOAD_FAILE
     }
   }, 15_000);
 
-  it.each(["SIGINT", "SIGTERM"] as const)(
+  it.skipIf(process.platform === "win32").each(["SIGINT", "SIGTERM"] as const)(
     "reports handled %s cancellation without stdout or protocol noise",
     async (signal) => {
       const projectPath = await createProjectFixture();
@@ -1749,28 +1755,32 @@ process.stdout.write(JSON.stringify({ status: "error", code: "PROJECT_LOAD_FAILE
     15_000,
   );
 
-  it("does not save a closed Project or print partial success after handled cancellation", async () => {
-    const projectPath = await createProjectFixture("2.7.0", createMutationStage());
-    const projectBefore = readFileSync(projectPath);
-    const invocation = spawnCliEntryProcess(
-      {},
-      "tool",
-      "invoke",
-      "create_edges",
-      "--project",
-      projectPath,
-      "--input",
-      JSON.stringify({ edges: [{ sourceRef: "n1", targetRef: "n2" }] }),
-    );
+  it.skipIf(process.platform === "win32")(
+    "does not save a closed Project or print partial success after handled cancellation",
+    async () => {
+      const projectPath = await createProjectFixture("2.7.0", createMutationStage());
+      const projectBefore = readFileSync(projectPath);
+      const invocation = spawnCliEntryProcess(
+        {},
+        "tool",
+        "invoke",
+        "create_edges",
+        "--project",
+        projectPath,
+        "--input",
+        JSON.stringify({ edges: [{ sourceRef: "n1", targetRef: "n2" }] }),
+      );
 
-    await waitForProjectLock(projectPath);
-    invocation.child.kill("SIGTERM");
+      await waitForProjectLock(projectPath);
+      invocation.child.kill("SIGTERM");
 
-    await expect(invocation.result).resolves.toEqual({
-      status: 130,
-      stdout: "",
-      stderr: '{"code":"CANCELLED","message":"Project Graph CLI invocation was cancelled."}\n',
-    });
-    expect(readFileSync(projectPath)).toEqual(projectBefore);
-  }, 15_000);
+      await expect(invocation.result).resolves.toEqual({
+        status: 130,
+        stdout: "",
+        stderr: '{"code":"CANCELLED","message":"Project Graph CLI invocation was cancelled."}\n',
+      });
+      expect(readFileSync(projectPath)).toEqual(projectBefore);
+    },
+    15_000,
+  );
 });

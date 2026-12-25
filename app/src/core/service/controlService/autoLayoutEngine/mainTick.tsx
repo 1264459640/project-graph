@@ -238,6 +238,9 @@ export class AutoLayout {
    * @param entities 选中的实体列表
    */
   public autoLayoutDAG(entities: ConnectableEntity[]): DAGLayoutResult {
+    if (this.project.collaboration?.ensureLocalEditAllowed?.() === false) {
+      return { movedCount: 0, internalEdgeCount: 0 };
+    }
     const input = this.getDAGLayoutInput(entities);
     const newPositions = this.computeDAGLayout(input);
     const nodeMap = new Map<string, ConnectableEntity>();

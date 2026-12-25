@@ -1,6 +1,7 @@
 import { Project, service } from "@/core/Project";
 import type { Service } from "@/core/interfaces/Service";
 import { UserState } from "@/core/service/UserState";
+import type { Entity } from "@/core/stage/stageObject/abstract/StageEntity";
 import { Vector } from "@graphif/data-structures";
 import { deserialize, serialize } from "@graphif/serializer";
 import { toast } from "sonner";
@@ -19,7 +20,9 @@ import {
   uploadCollabAttachment,
 } from "./CollabApi";
 import { CollabCheckpointStore } from "./CollabCheckpointStore";
+import { LocalSaveQueue } from "./CollabLocalWorkspace";
 import { chunkCollabObjectIds } from "./CollabLimits";
+import { LatestThrottle, normalizeMovePreviewItems } from "./CollabRealtime";
 import { resolveCollabHttpBase } from "./CollabTransport";
 import type {
   ChatMessage,
@@ -32,6 +35,7 @@ import type {
   JoinRoomParams,
   JoinRoomResponse,
   MergeConflict,
+  MovePreviewRect,
   RoomSettingsInput,
   RoomSummary,
   ServerCapabilities,
@@ -44,6 +48,7 @@ import {
   diffStageMap,
   emptyStageMap,
   patchStageMap,
+  planStageMapApply,
   stageArrayToMap,
   stageMapToArray,
   type StageMapDoc,
@@ -115,6 +120,8 @@ export type RemoteViewport = {
   x: number;
   y: number;
   scale: number;
+  width?: number;
+  height?: number;
 };
 
 export type RemoteViewportWithPresence = RemoteViewport & {
@@ -122,9 +129,25 @@ export type RemoteViewportWithPresence = RemoteViewport & {
   color: string;
 };
 
+export type RemoteMovePreview = {
+  sessionId: string;
+  items: MovePreviewRect[];
+  updatedAt: number;
+};
+
+export type RemoteMovePreviewWithPresence = RemoteMovePreview & {
+  name: string;
+  color: string;
+};
+
+type LocalViewport = { x: number; y: number; scale: number; width?: number; height?: number };
+type OutgoingCursor = { x: number; y: number; chatText: string | null };
+
 const CURSOR_SEND_INTERVAL_MS = 33;
 const CURSOR_CHAT_TIMEOUT_MS = 5_000;
-const VIEWPORT_SEND_INTERVAL_MS = 200;
+const VIEWPORT_SEND_INTERVAL_MS = 33;
+const PREVIEW_SEND_INTERVAL_MS = 33;
+const PREVIEW_TTL_MS = 2_500;
 
 /** 根据已保存的账户服务器配置设置协作 HTTP 地址 */
 export async function prepareCollabServerBase(): Promise<string> {
@@ -166,31 +189,42 @@ export class CollaborationService implements Service {
   private ownUndoState: UndoState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
   private undoRequestSeq = 0;
   private readonly recentErrorToasts = new Map<string, number>();
+  private lastReadOnlyToastAt = 0;
   private pendingRemoteOps: Array<Extract<ServerToClientMessage, { type: "op" }>> = [];
   private baseTags: string[] = [];
   private baseReferences: Project["references"] = { sections: {}, files: [] };
   private reconciling = false;
   private lockInterval: ReturnType<typeof setInterval> | null = null;
   private readonly handleWindowBlur = () => {
+    this.clearCursorPresence();
+    this.clearInteractionPreview();
     if (this.isActive) this.persistCheckpoint();
     this.releaseSelectionLocks();
   };
   private readonly handleVisibilityChange = () => {
     if (document.visibilityState === "hidden") {
+      this.clearCursorPresence();
+      this.clearInteractionPreview();
       if (this.isActive) this.persistCheckpoint(true);
       this.releaseSelectionLocks();
     }
   };
   private readonly handlePageHide = () => {
+    this.clearCursorPresence();
+    this.clearInteractionPreview();
     if (this.isActive) this.persistCheckpoint(true);
     this.releaseSelectionLocks();
   };
   private readonly handlePointerUp = () => {
+    this.cursorThrottle.flush();
+    this.clearInteractionPreview();
     this.syncSelectionLocks(false);
   };
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
   private checkpointDirty = false;
   private localSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferLocalSaveForAttachments = false;
+  private readonly localSaveQueue: LocalSaveQueue;
   private userId: string | null = null;
   private sessionId: string | null = null;
   private room: RoomSummary | null = null;
@@ -199,22 +233,41 @@ export class CollaborationService implements Service {
   private readonly remoteCursors = new Map<string, RemoteCursor>();
   private readonly remoteCursorChats = new Map<string, RemoteCursorChat>();
   private readonly remoteViewports = new Map<string, RemoteViewport>();
+  private readonly remoteMovePreviews = new Map<string, RemoteMovePreview>();
   private viewportTimer: ReturnType<typeof setInterval> | null = null;
-  private lastSentViewport: { x: number; y: number; scale: number } | null = null;
-  private lastCursorSentAt = 0;
+  private lastSentViewport: LocalViewport | null = null;
+  private readonly cursorThrottle = new LatestThrottle<OutgoingCursor>(CURSOR_SEND_INTERVAL_MS, (cursor) => {
+    this.sendCursorPayload(cursor);
+  });
+  private readonly previewThrottle = new LatestThrottle<MovePreviewRect[]>(PREVIEW_SEND_INTERVAL_MS, (items) => {
+    this.sendMovePreview(items);
+  });
+  private previewActive = false;
   private lastLocalCursor: RemoteCursor | null = null;
   private cursorChatInput: HTMLInputElement | null = null;
   private cursorChatTimeout: ReturnType<typeof setTimeout> | null = null;
   private sessionToken: string | null = null;
   private attachmentSync: Promise<void> = Promise.resolve();
   private readonly syncedAttachments = new Map<string, Blob>();
+  private readonly pendingAttachmentDownloads = new Map<string, Promise<void>>();
 
   constructor(private readonly project: Project) {
+    this.localSaveQueue = new LocalSaveQueue({
+      isBusy: () => this.project.isSaving,
+      save: async () => {
+        if (this.project.uri.scheme !== "file") return;
+        await this.project.save({ includeThumbnail: false });
+      },
+      onError: (error) => {
+        toast.error(`保存本地协作画布失败：${error instanceof Error ? error.message : String(error)}`);
+      },
+    });
     this.project.on("stage-commit", () => {
       void this.onLocalCommit();
     });
     this.project.on("attachment-add", () => {
       if (!this.isActive) return;
+      this.scheduleLocalSave();
       void this.queueAttachmentSync().catch((error) => {
         toast.error(`上传附件失败：${error instanceof Error ? error.message : String(error)}`);
       });
@@ -333,6 +386,57 @@ export class CollaborationService implements Service {
     return result;
   }
 
+  getRemoteMovePreviews(): RemoteMovePreviewWithPresence[] {
+    const now = Date.now();
+    const result: RemoteMovePreviewWithPresence[] = [];
+    for (const [sessionId, preview] of this.remoteMovePreviews) {
+      if (now - preview.updatedAt > PREVIEW_TTL_MS) {
+        this.remoteMovePreviews.delete(sessionId);
+        continue;
+      }
+      const presence = this.presences.find((p) => p.sessionId === sessionId);
+      result.push({
+        ...preview,
+        name: presence?.name || presence?.email || "协作者",
+        color: presence?.color || "#3b82f6",
+      });
+    }
+    return result;
+  }
+
+  broadcastMovePreview(entities: readonly Entity[]) {
+    if (!this.isActive || !this.transport.connected || !this.canEdit) return;
+    const items = normalizeMovePreviewItems(
+      entities.map((entity) => {
+        const rect = entity.collisionBox.getRectangle();
+        return {
+          uuid: String(entity.uuid),
+          x: rect.location.x,
+          y: rect.location.y,
+          width: rect.size.x,
+          height: rect.size.y,
+        };
+      }),
+    );
+    if (items.length === 0) return;
+    this.previewActive = true;
+    this.previewThrottle.push(items);
+  }
+
+  clearInteractionPreview() {
+    this.previewThrottle.cancel();
+    if (!this.previewActive) return;
+    this.previewActive = false;
+    if (this.isActive && this.transport.connected) {
+      this.sendMovePreview([]);
+    }
+  }
+
+  private sendMovePreview(items: MovePreviewRect[]) {
+    if (!this.isActive || !this.transport.connected) return;
+    this.transport.send({ type: "preview", kind: "move", items });
+  }
+
   getChats(): ChatMessage[] {
     return [...this.chats];
   }
@@ -444,7 +548,7 @@ export class CollaborationService implements Service {
   }
 
   private scheduleLocalSave() {
-    if (this.project.uri.scheme !== "file") return;
+    if (this.project.uri.scheme !== "file" || this.deferLocalSaveForAttachments) return;
     if (this.localSaveTimer) clearTimeout(this.localSaveTimer);
     this.localSaveTimer = setTimeout(() => {
       this.localSaveTimer = null;
@@ -453,14 +557,8 @@ export class CollaborationService implements Service {
   }
 
   async saveLocalProjectNow(): Promise<boolean> {
-    if (this.project.uri.scheme !== "file" || this.project.isSaving) return false;
-    try {
-      await this.project.save({ includeThumbnail: false });
-      return true;
-    } catch (error) {
-      toast.error(`保存本地协作画布失败：${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
+    if (this.project.uri.scheme !== "file") return false;
+    return this.localSaveQueue.request();
   }
 
   async flushLocalSave(): Promise<void> {
@@ -468,7 +566,8 @@ export class CollaborationService implements Service {
       clearTimeout(this.localSaveTimer);
       this.localSaveTimer = null;
     }
-    await this.saveLocalProjectNow();
+    if (this.project.uri.scheme !== "file") return;
+    await this.localSaveQueue.flush();
   }
 
   private async bindRoomMetadata(roomId: string, roomCode?: string) {
@@ -544,6 +643,20 @@ export class CollaborationService implements Service {
     return this.role === "owner" || this.role === "editor";
   }
 
+  get isReadOnlyCollaborator() {
+    return this.isActive && !this.canEdit;
+  }
+
+  ensureLocalEditAllowed(): boolean {
+    if (!this.isReadOnlyCollaborator) return true;
+    const now = Date.now();
+    if (now - this.lastReadOnlyToastAt > 1000) {
+      this.lastReadOnlyToastAt = now;
+      toast.error("当前为只读权限，无法编辑");
+    }
+    return false;
+  }
+
   getState(): CollabStateSnapshot {
     return {
       status: this.status,
@@ -567,6 +680,10 @@ export class CollaborationService implements Service {
   }
 
   private resetRoomRuntimeState() {
+    this.cursorThrottle.cancel();
+    this.previewThrottle.cancel();
+    this.previewActive = false;
+    this.remoteMovePreviews.clear();
     this.remoteViewports.clear();
     this.chats = [];
     this.editRequests = [];
@@ -655,23 +772,42 @@ export class CollaborationService implements Service {
     return next;
   }
 
+  async waitForPendingAttachments(): Promise<void> {
+    while (this.pendingAttachmentDownloads.size > 0) {
+      await Promise.allSettled([...this.pendingAttachmentDownloads.values()]);
+    }
+  }
+
   private async downloadAttachments(attachmentIds: Iterable<string>) {
     if (!this.roomId || !this.sessionToken) return;
-    await Promise.all(
-      [...attachmentIds]
-        .filter((attachmentId) => !this.project.attachments.has(attachmentId))
-        .map(async (attachmentId) => {
-          const blob = await downloadCollabAttachment(this.sessionToken!, this.roomId!, attachmentId);
-          this.project.attachments.set(attachmentId, blob);
-          this.syncedAttachments.set(attachmentId, blob);
-          for (const object of this.project.stage) {
-            const candidate = object as unknown as { attachmentId?: unknown; ensureLoaded?: () => void };
-            if (candidate.attachmentId === attachmentId && typeof candidate.ensureLoaded === "function") {
-              candidate.ensureLoaded();
-            }
+    const roomId = this.roomId;
+    const sessionToken = this.sessionToken;
+    const tasks: Promise<void>[] = [];
+    for (const attachmentId of new Set(attachmentIds)) {
+      if (this.project.attachments.has(attachmentId)) continue;
+      const existing = this.pendingAttachmentDownloads.get(attachmentId);
+      if (existing) {
+        tasks.push(existing);
+        continue;
+      }
+      const task = (async () => {
+        const blob = await downloadCollabAttachment(sessionToken, roomId, attachmentId);
+        this.project.attachments.set(attachmentId, blob);
+        this.syncedAttachments.set(attachmentId, blob);
+        for (const object of this.project.stage) {
+          const candidate = object as unknown as { attachmentId?: unknown; ensureLoaded?: () => void };
+          if (candidate.attachmentId === attachmentId && typeof candidate.ensureLoaded === "function") {
+            candidate.ensureLoaded();
           }
-        }),
-    );
+        }
+      })().finally(() => {
+        this.pendingAttachmentDownloads.delete(attachmentId);
+      });
+      this.pendingAttachmentDownloads.set(attachmentId, task);
+      tasks.push(task);
+    }
+    if (tasks.length === 0) return;
+    await Promise.all(tasks);
     this.project.loop();
     this.scheduleLocalSave();
   }
@@ -776,24 +912,11 @@ export class CollaborationService implements Service {
     try {
       const prevApplied = this.appliedMap;
       const currentObjects = new Map(this.project.stage.map((object) => [String(object.uuid), object]));
-      const added = new Set<string>();
-      const changed = new Set<string>();
-      const removed = new Set<string>();
-      for (const uuid of doc.order) {
-        const prev = prevApplied.objects[uuid];
-        const next = doc.objects[uuid];
-        if (next === undefined) continue;
-        if (prev === undefined) {
-          if (!currentObjects.has(uuid)) added.add(uuid);
-          continue;
-        }
-        if (!deepEqual(prev, next) && currentObjects.has(uuid)) changed.add(uuid);
-      }
-      for (const uuid of currentObjects.keys()) {
-        if (!(uuid in doc.objects)) removed.add(uuid);
-      }
-      const orderChanged = !deepEqual(prevApplied.order, doc.order);
-      const stageChanged = added.size > 0 || changed.size > 0 || removed.size > 0 || orderChanged;
+      const plan = planStageMapApply(prevApplied, doc, currentObjects.keys());
+      const added = new Set(plan.added);
+      const changed = new Set(plan.changed);
+      const removed = new Set(plan.removed);
+      const stageChanged = plan.stageChanged;
 
       if (!stageChanged) {
         if (tags) this.project.tags = tags;
@@ -1075,49 +1198,54 @@ export class CollaborationService implements Service {
     const session = await UserState.getSession();
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
     await prepareCollabServerBase();
-    this.applyStageMap(joined.stage, joined.tags, joined.references);
-    this.resetRoomRuntimeState();
-    this.roomId = joined.roomId;
-    this.inviteCode = joined.inviteCode;
-    this.version = joined.version;
-    this.members = joined.members;
-    this.role = joined.you.role;
-    this.userId = session.user.id;
-    this.sessionToken = session.token;
-    this.room = {
-      roomId: joined.roomId,
-      roomCode: joined.roomCode,
-      title: joined.title,
-      description: joined.description,
-      ownerId: joined.ownerId,
-      listed: joined.listed,
-      inviteRequired: joined.inviteRequired,
-      requiresPassword: joined.requiresPassword,
-      defaultRole: joined.defaultRole,
-      editPolicy: joined.editPolicy,
-      version: joined.version,
-      memberCount: joined.members.length,
-      createdAt: joined.createdAt,
-      updatedAt: joined.updatedAt,
-    };
-    this.editRequests = joined.editRequests ?? [];
-    this.chats = [];
-    this.baseTags = [...joined.tags];
-    this.baseReferences = structuredClone(joined.references);
-    await this.bindRoomMetadata(joined.roomId, joined.roomCode);
-    this.persistCheckpoint();
-    const attachments = await listCollabAttachments(session.token, joined.roomId);
-    await this.downloadAttachments([
-      ...this.attachmentIdsInStage(joined.stage),
-      ...attachments.map((attachment) => attachment.attachmentId),
-    ]);
-    await this.saveLocalProjectNow();
-    this.emitState();
-    this.emitChats();
+    this.deferLocalSaveForAttachments = true;
+    try {
+      this.applyStageMap(joined.stage, joined.tags, joined.references);
+      this.resetRoomRuntimeState();
+      this.roomId = joined.roomId;
+      this.inviteCode = joined.inviteCode;
+      this.version = joined.version;
+      this.members = joined.members;
+      this.role = joined.you.role;
+      this.userId = session.user.id;
+      this.sessionToken = session.token;
+      this.room = {
+        roomId: joined.roomId,
+        roomCode: joined.roomCode,
+        title: joined.title,
+        description: joined.description,
+        ownerId: joined.ownerId,
+        listed: joined.listed,
+        inviteRequired: joined.inviteRequired,
+        requiresPassword: joined.requiresPassword,
+        defaultRole: joined.defaultRole,
+        editPolicy: joined.editPolicy,
+        version: joined.version,
+        memberCount: joined.members.length,
+        createdAt: joined.createdAt,
+        updatedAt: joined.updatedAt,
+      };
+      this.editRequests = joined.editRequests ?? [];
+      this.chats = [];
+      this.baseTags = [...joined.tags];
+      this.baseReferences = structuredClone(joined.references);
+      await this.bindRoomMetadata(joined.roomId, joined.roomCode);
+      this.persistCheckpoint();
+      const attachments = await listCollabAttachments(session.token, joined.roomId);
+      await this.downloadAttachments([
+        ...this.attachmentIdsInStage(joined.stage),
+        ...attachments.map((attachment) => attachment.attachmentId),
+      ]);
+      await this.saveLocalProjectNow();
+      this.emitState();
+      this.emitChats();
 
-    await this.connectWs(session.token, joined.roomId);
-    await this.saveLocalProjectNow();
-    toast.success("已加入协作房间");
+      await this.connectWs(session.token, joined.roomId);
+      await this.saveLocalProjectNow();
+      toast.success("已加入协作房间");
+    } finally {
+      this.deferLocalSaveForAttachments = false;
+    }
   }
 
   private connectWs(token: string, roomId: string): Promise<void> {
@@ -1262,6 +1390,7 @@ export class CollaborationService implements Service {
           this.remoteCursors.delete(msg.presence.sessionId);
           this.remoteCursorChats.delete(msg.presence.sessionId);
           this.remoteViewports.delete(msg.presence.sessionId);
+          this.remoteMovePreviews.delete(msg.presence.sessionId);
           this.project.loop();
         } else {
           const idx = this.presences.findIndex((p) => p.sessionId === msg.presence.sessionId);
@@ -1303,7 +1432,26 @@ export class CollaborationService implements Service {
           x: msg.x,
           y: msg.y,
           scale: msg.scale,
+          ...(msg.width !== undefined ? { width: msg.width } : {}),
+          ...(msg.height !== undefined ? { height: msg.height } : {}),
         });
+        this.project.loop();
+        break;
+      case "preview":
+        if (msg.sessionId === this.sessionId) break;
+        if (msg.kind !== "move" || msg.items.length === 0) {
+          this.remoteMovePreviews.delete(msg.sessionId);
+        } else {
+          const items = normalizeMovePreviewItems(msg.items);
+          if (items.length === 0) this.remoteMovePreviews.delete(msg.sessionId);
+          else {
+            this.remoteMovePreviews.set(msg.sessionId, {
+              sessionId: msg.sessionId,
+              items,
+              updatedAt: Date.now(),
+            });
+          }
+        }
         this.project.loop();
         break;
       case "chat":
@@ -1482,20 +1630,34 @@ export class CollaborationService implements Service {
     }
   }
 
-  private currentViewport() {
+  private currentViewport(): LocalViewport {
     const camera = this.project.camera;
     const x = Number.isFinite(camera.location.x) ? Math.round(camera.location.x * 100) / 100 : 0;
     const y = Number.isFinite(camera.location.y) ? Math.round(camera.location.y * 100) / 100 : 0;
     const rawScale = Number.isFinite(camera.currentScale) ? camera.currentScale : 1;
     const scale = Math.min(100_000, Math.max(0.0001, Math.round(rawScale * 10000) / 10000));
-    return { x, y, scale };
+    const viewport: LocalViewport = { x, y, scale };
+    const width = Math.round(this.project.renderer.w);
+    const height = Math.round(this.project.renderer.h);
+    if (Number.isFinite(width) && width > 0) viewport.width = width;
+    if (Number.isFinite(height) && height > 0) viewport.height = height;
+    return viewport;
   }
 
   private pushViewport() {
     if (!this.isActive || !this.transport.connected) return;
     const vp = this.currentViewport();
     const last = this.lastSentViewport;
-    if (last && last.x === vp.x && last.y === vp.y && last.scale === vp.scale) return;
+    if (
+      last &&
+      last.x === vp.x &&
+      last.y === vp.y &&
+      last.scale === vp.scale &&
+      last.width === vp.width &&
+      last.height === vp.height
+    ) {
+      return;
+    }
     this.lastSentViewport = vp;
     this.transport.send({ type: "viewport", ...vp });
   }
@@ -1733,88 +1895,122 @@ export class CollaborationService implements Service {
     if (!session?.token) throw new Error("请先登录 Graphif 账号");
     const serverBase = await prepareCollabServerBase();
     const joined = await joinCollabRoom(session.token, { roomId: binding.roomId });
-    this.resetRoomRuntimeState();
-    this.roomId = joined.roomId;
-    this.inviteCode = joined.inviteCode;
-    this.version = joined.version;
-    this.members = joined.members;
-    this.role = joined.you.role;
-    this.userId = session.user.id;
-    this.sessionToken = session.token;
-    this.baseTags = [...joined.tags];
-    this.baseReferences = structuredClone(joined.references);
-    this.room = {
-      roomId: joined.roomId,
-      roomCode: joined.roomCode,
-      title: joined.title,
-      description: joined.description,
-      ownerId: joined.ownerId,
-      listed: joined.listed,
-      inviteRequired: joined.inviteRequired,
-      requiresPassword: joined.requiresPassword,
-      defaultRole: joined.defaultRole,
-      editPolicy: joined.editPolicy,
-      version: joined.version,
-      memberCount: joined.members.length,
-      createdAt: joined.createdAt,
-      updatedAt: joined.updatedAt,
-    };
-    this.editRequests = joined.editRequests ?? [];
-    this.chats = [];
-    await this.bindRoomMetadata(joined.roomId, joined.roomCode);
-
-    const checkpoint = await CollabCheckpointStore.load(session.user.id, serverBase, joined.roomId);
-    const localMap = this.snapshotMap();
-    await this.queueAttachmentSync();
-    if (!checkpoint) {
-      this.conflicts = diffStageMapsAsConflicts(localMap, joined.stage);
-      if (!deepEqual(this.project.tags, joined.tags)) {
-        this.conflicts.push({
-          key: "tags",
-          entityId: null,
-          entityType: "tags",
-          path: "tags",
-          kind: "modified",
-          baseValue: undefined,
-          localValue: [...this.project.tags],
-          serverValue: [...joined.tags],
-        });
-      }
-      if (!deepEqual(this.project.references, joined.references)) {
-        this.conflicts.push({
-          key: "references",
-          entityId: null,
-          entityType: "references",
-          path: "references",
-          kind: "modified",
-          baseValue: undefined,
-          localValue: structuredClone(this.project.references),
-          serverValue: structuredClone(joined.references),
-        });
-      }
-      this.ackMap = cloneStageMap(joined.stage);
+    this.deferLocalSaveForAttachments = true;
+    try {
+      this.resetRoomRuntimeState();
+      this.roomId = joined.roomId;
+      this.inviteCode = joined.inviteCode;
       this.version = joined.version;
-      const view = cloneStageMap(joined.stage);
-      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
-      const props = this.viewCanvasProps();
-      this.applyStageMap(view, props.tags, props.references, false);
-      this.dirty = false;
-      this.emitConflicts();
-      toast.message("本机没有该房间的同步基准，已进入二方差异模式，请逐项确认");
-    } else if (checkpoint.baseVersion === joined.version) {
-      const baseTags = checkpoint.baseTags ?? joined.tags;
-      const baseReferences = checkpoint.baseReferences ?? joined.references;
-      const tagsChanged = !deepEqual(baseTags, this.project.tags);
-      const referencesChanged = !deepEqual(baseReferences, this.project.references);
-      if (tagsChanged || referencesChanged) {
+      this.members = joined.members;
+      this.role = joined.you.role;
+      this.userId = session.user.id;
+      this.sessionToken = session.token;
+      this.baseTags = [...joined.tags];
+      this.baseReferences = structuredClone(joined.references);
+      this.room = {
+        roomId: joined.roomId,
+        roomCode: joined.roomCode,
+        title: joined.title,
+        description: joined.description,
+        ownerId: joined.ownerId,
+        listed: joined.listed,
+        inviteRequired: joined.inviteRequired,
+        requiresPassword: joined.requiresPassword,
+        defaultRole: joined.defaultRole,
+        editPolicy: joined.editPolicy,
+        version: joined.version,
+        memberCount: joined.members.length,
+        createdAt: joined.createdAt,
+        updatedAt: joined.updatedAt,
+      };
+      this.editRequests = joined.editRequests ?? [];
+      this.chats = [];
+      await this.bindRoomMetadata(joined.roomId, joined.roomCode);
+
+      const checkpoint = await CollabCheckpointStore.load(session.user.id, serverBase, joined.roomId);
+      const localMap = this.snapshotMap();
+      await this.queueAttachmentSync();
+      if (!checkpoint) {
+        this.conflicts = diffStageMapsAsConflicts(localMap, joined.stage);
+        if (!deepEqual(this.project.tags, joined.tags)) {
+          this.conflicts.push({
+            key: "tags",
+            entityId: null,
+            entityType: "tags",
+            path: "tags",
+            kind: "modified",
+            baseValue: undefined,
+            localValue: [...this.project.tags],
+            serverValue: [...joined.tags],
+          });
+        }
+        if (!deepEqual(this.project.references, joined.references)) {
+          this.conflicts.push({
+            key: "references",
+            entityId: null,
+            entityType: "references",
+            path: "references",
+            kind: "modified",
+            baseValue: undefined,
+            localValue: structuredClone(this.project.references),
+            serverValue: structuredClone(joined.references),
+          });
+        }
+        this.ackMap = cloneStageMap(joined.stage);
+        this.version = joined.version;
+        const view = cloneStageMap(joined.stage);
+        for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+        const props = this.viewCanvasProps();
+        this.applyStageMap(view, props.tags, props.references, false);
+        this.dirty = false;
+        this.emitConflicts();
+        toast.message("本机没有该房间的同步基准，已进入二方差异模式，请逐项确认");
+      } else if (checkpoint.baseVersion === joined.version) {
+        const baseTags = checkpoint.baseTags ?? joined.tags;
+        const baseReferences = checkpoint.baseReferences ?? joined.references;
+        const tagsChanged = !deepEqual(baseTags, this.project.tags);
+        const referencesChanged = !deepEqual(baseReferences, this.project.references);
+        if (tagsChanged || referencesChanged) {
+          const result = await reconcileCollabRoom(session.token, joined.roomId, {
+            baseVersion: checkpoint.baseVersion,
+            base: checkpoint.baseMap,
+            local: localMap,
+            sessionId: null,
+            baseTags,
+            localTags: [...this.project.tags],
+            baseReferences,
+            localReferences: structuredClone(this.project.references),
+          });
+          this.ackMap = cloneStageMap(result.stage);
+          this.version = result.version;
+          this.baseTags = [...result.tags];
+          this.baseReferences = structuredClone(result.references);
+          this.conflicts = result.conflicts;
+          const view = cloneStageMap(result.stage);
+          for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
+          const props = this.viewCanvasProps();
+          this.applyStageMap(view, props.tags, props.references, false);
+          this.dirty = false;
+          this.emitConflicts();
+          if (this.conflicts.length > 0) {
+            toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
+          }
+        } else {
+          this.ackMap = cloneStageMap(joined.stage);
+          this.version = joined.version;
+          this.conflicts = checkpoint.conflicts ?? [];
+          this.dirty = changedStagePaths(this.ackMap, localMap).length > 0;
+          this.emitConflicts();
+        }
+      } else {
         const result = await reconcileCollabRoom(session.token, joined.roomId, {
           baseVersion: checkpoint.baseVersion,
           base: checkpoint.baseMap,
           local: localMap,
           sessionId: null,
-          baseTags,
+          baseTags: checkpoint.baseTags ?? joined.tags,
           localTags: [...this.project.tags],
-          baseReferences,
+          baseReferences: checkpoint.baseReferences ?? joined.references,
           localReferences: structuredClone(this.project.references),
         });
         this.ackMap = cloneStageMap(result.stage);
@@ -1831,54 +2027,27 @@ export class CollaborationService implements Service {
         if (this.conflicts.length > 0) {
           toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
         }
-      } else {
-        this.ackMap = cloneStageMap(joined.stage);
-        this.version = joined.version;
-        this.conflicts = checkpoint.conflicts ?? [];
-        this.dirty = changedStagePaths(this.ackMap, localMap).length > 0;
-        this.emitConflicts();
       }
-    } else {
-      const result = await reconcileCollabRoom(session.token, joined.roomId, {
-        baseVersion: checkpoint.baseVersion,
-        base: checkpoint.baseMap,
-        local: localMap,
-        sessionId: null,
-        baseTags: checkpoint.baseTags ?? joined.tags,
-        localTags: [...this.project.tags],
-        baseReferences: checkpoint.baseReferences ?? joined.references,
-        localReferences: structuredClone(this.project.references),
-      });
-      this.ackMap = cloneStageMap(result.stage);
-      this.version = result.version;
-      this.baseTags = [...result.tags];
-      this.baseReferences = structuredClone(result.references);
-      this.conflicts = result.conflicts;
-      const view = cloneStageMap(result.stage);
-      for (const conflict of this.conflicts) setConflictLocalValue(view, conflict);
-      const props = this.viewCanvasProps();
-      this.applyStageMap(view, props.tags, props.references, false);
-      this.dirty = false;
-      this.emitConflicts();
-      if (this.conflicts.length > 0) {
-        toast.message(`已合并离线修改，仍有 ${this.conflicts.length} 项冲突待处理`);
-      }
-    }
 
-    const attachments = await listCollabAttachments(session.token, joined.roomId);
-    await this.downloadAttachments([
-      ...this.attachmentIdsInStage(joined.stage),
-      ...attachments.map((attachment) => attachment.attachmentId),
-    ]);
-    await this.connectWs(session.token, joined.roomId);
-    if (this.dirty) this.flushIfDirty();
-    this.emitState();
-    this.emitChats();
-    this.persistCheckpoint();
+      const attachments = await listCollabAttachments(session.token, joined.roomId);
+      await this.downloadAttachments([
+        ...this.attachmentIdsInStage(joined.stage),
+        ...attachments.map((attachment) => attachment.attachmentId),
+      ]);
+      await this.connectWs(session.token, joined.roomId);
+      if (this.dirty) this.flushIfDirty();
+      this.emitState();
+      this.emitChats();
+      this.persistCheckpoint();
+      await this.saveLocalProjectNow();
+    } finally {
+      this.deferLocalSaveForAttachments = false;
+    }
   }
 
   private async onLocalCommit() {
     if (!this.isActive || this.applyingRemote) return;
+    this.clearInteractionPreview();
     if (!this.canEdit) {
       toast.error("当前为只读权限，无法编辑");
       this.applyStageMap(this.ackMap);
@@ -1969,24 +2138,39 @@ export class CollaborationService implements Service {
     this.lastLockedSelection = [];
   }
 
+  private sendCursorPayload(cursor: OutgoingCursor) {
+    if (!this.isActive || !this.transport.connected) return;
+    this.transport.send({ type: "cursor", x: cursor.x, y: cursor.y });
+    if (cursor.chatText !== null) {
+      this.sendCursorChat(cursor.chatText, { x: cursor.x, y: cursor.y });
+    }
+  }
+
+  private clearCursorPresence() {
+    this.cursorThrottle.cancel();
+    if (this.isActive && this.transport.connected) {
+      this.transport.send({ type: "cursor", x: null, y: null });
+    }
+  }
+
   private readonly handlePointerMove = (event: PointerEvent) => {
     if (!this.isActive || !this.transport.connected) return;
-    const now = performance.now();
-    if (now - this.lastCursorSentAt < CURSOR_SEND_INTERVAL_MS) return;
-    this.lastCursorSentAt = now;
     const viewLocation = this.project.canvas.clientToView(event.clientX, event.clientY);
     const worldLocation = this.project.renderer.transformView2World(viewLocation);
     if (!Number.isFinite(worldLocation.x) || !Number.isFinite(worldLocation.y)) return;
     this.lastLocalCursor = { sessionId: this.sessionId ?? "", x: worldLocation.x, y: worldLocation.y };
-    this.transport.send({ type: "cursor", x: worldLocation.x, y: worldLocation.y });
     if (this.cursorChatInput) {
       this.positionCursorChatInput(this.lastLocalCursor);
-      this.sendCursorChat(this.cursorChatInput.value, this.lastLocalCursor);
     }
+    this.cursorThrottle.push({
+      x: worldLocation.x,
+      y: worldLocation.y,
+      chatText: this.cursorChatInput ? this.cursorChatInput.value : null,
+    });
   };
 
   private readonly handlePointerLeave = () => {
-    if (this.isActive && this.transport.connected) this.transport.send({ type: "cursor", x: null, y: null });
+    this.clearCursorPresence();
   };
 
   private get selfPresence() {
@@ -2053,7 +2237,7 @@ export class CollaborationService implements Service {
     });
   }
 
-  leave() {
+  async leave(): Promise<void> {
     const pending =
       this.isActive &&
       (this.dirty ||
@@ -2065,11 +2249,17 @@ export class CollaborationService implements Service {
       clearTimeout(this.localSaveTimer);
       this.localSaveTimer = null;
     }
-    void this.saveLocalProjectNow();
+    if (this.project.uri.scheme === "file") {
+      this.deferLocalSaveForAttachments = false;
+      const saved = await this.saveLocalProjectNow();
+      if (!saved) this.scheduleLocalSave();
+    }
     if (pending) {
       toast.message("已离开协作房间，未同步修改与冲突已保存在本地检查点");
     }
     this.releaseSelectionLocks();
+    this.clearInteractionPreview();
+    this.cursorThrottle.cancel();
     this.stopViewportBroadcast();
     this.transport.disconnect();
     this.resetRoomRuntimeState();
@@ -2101,8 +2291,8 @@ export class CollaborationService implements Service {
     this.setStatus("idle");
   }
 
-  dispose() {
-    this.leave();
+  async dispose() {
+    await this.leave();
     this.project.canvas.element.removeEventListener("pointermove", this.handlePointerMove);
     this.project.canvas.element.removeEventListener("pointerleave", this.handlePointerLeave);
     this.project.canvas.element.removeEventListener("pointerdown", this.handlePointerDown, true);

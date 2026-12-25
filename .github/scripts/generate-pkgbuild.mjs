@@ -1,5 +1,3 @@
-/* eslint-disable */
-
 import { writeFileSync } from "fs";
 
 // 命令行参数：
